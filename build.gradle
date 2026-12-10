@@ -78,6 +78,12 @@ configurations {
 }
 
 dependencies {
+    implementation 'javazoom:jlayer:1.0.1'
+    jarJar 'javazoom:jlayer:1.0.1'
+    additionalRuntimeClasspath 'javazoom:jlayer:1.0.1'
+    implementation 'org.tukaani:xz:1.8'
+    jarJar 'org.tukaani:xz:1.8'
+    additionalRuntimeClasspath 'org.tukaani:xz:1.8'
     testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
@@ -124,6 +130,12 @@ publishing {
 
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
+}
+
+tasks.named('processResources', ProcessResources).configure {
+    into('META-INF') {
+        from 'LICENSE', 'THIRD_PARTY_NOTICES.md'
+    }
 }
 
 idea {

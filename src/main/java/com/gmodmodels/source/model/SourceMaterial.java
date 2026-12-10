@@ -47,6 +47,11 @@ public record SourceMaterial(
         color2 = color2 != null ? new Vector3f(color2) : new Vector3f(1.0f, 1.0f, 1.0f);
     }
 
+    public boolean isUnlit() {
+        return shaderName.equalsIgnoreCase("UnlitGeneric")
+                || shaderName.equalsIgnoreCase("UnlitTwoTexture");
+    }
+
     public static Builder builder(String name) {
         return new Builder(name);
     }

@@ -25,7 +25,8 @@ public record ModelAppearanceConfig(
         String poseMode,
         String sequenceName,
         boolean lookAtPlayer,
-        boolean frozen
+        boolean frozen,
+        float yawOffsetDeg
 ) {
     public static final int DEFAULT_PLAYER_COLOR_RGB = 0x3B9AE1;
     public static final float MIN_SCALE = 0.1f;
@@ -43,7 +44,8 @@ public record ModelAppearanceConfig(
             "AUTO",
             "",
             true,
-            false
+            false,
+            0.0f
     );
 
     public static final Codec<ModelAppearanceConfig> CODEC = RecordCodecBuilder.create(instance -> instance.group(
@@ -56,7 +58,8 @@ public record ModelAppearanceConfig(
             Codec.STRING.optionalFieldOf("poseMode", "AUTO").forGetter(ModelAppearanceConfig::poseMode),
             Codec.STRING.optionalFieldOf("sequenceName", "").forGetter(ModelAppearanceConfig::sequenceName),
             Codec.BOOL.optionalFieldOf("lookAtPlayer", true).forGetter(ModelAppearanceConfig::lookAtPlayer),
-            Codec.BOOL.optionalFieldOf("frozen", false).forGetter(ModelAppearanceConfig::frozen)
+            Codec.BOOL.optionalFieldOf("frozen", false).forGetter(ModelAppearanceConfig::frozen),
+            Codec.FLOAT.optionalFieldOf("yawOffsetDeg", 0.0f).forGetter(ModelAppearanceConfig::yawOffsetDeg)
     ).apply(instance, ModelAppearanceConfig::new));
 
     public static final StreamCodec<RegistryFriendlyByteBuf, ModelAppearanceConfig> STREAM_CODEC =
@@ -71,6 +74,25 @@ public record ModelAppearanceConfig(
         scale = clampScale(scale);
         poseMode = (poseMode != null && !poseMode.isBlank()) ? poseMode : "AUTO";
         sequenceName = sequenceName != null ? sequenceName : "";
+        yawOffsetDeg = wrapYawOffset(yawOffsetDeg);
+    }
+
+    /**
+     * Backwards-compatible 10-argument constructor defaulting {@code yawOffsetDeg} to {@code 0.0f}.
+     */
+    public ModelAppearanceConfig(
+            String modelId,
+            int skin,
+            Map<String, Integer> bodygroups,
+            int playerColorRgb,
+            Map<String, Float> flexWeights,
+            float scale,
+            String poseMode,
+            String sequenceName,
+            boolean lookAtPlayer,
+            boolean frozen
+    ) {
+        this(modelId, skin, bodygroups, playerColorRgb, flexWeights, scale, poseMode, sequenceName, lookAtPlayer, frozen, 0.0f);
     }
 
     public boolean isActive() {
@@ -78,14 +100,17 @@ public record ModelAppearanceConfig(
     }
 
     public ModelAppearanceConfig withModelId(String modelId) {
+        String normalized = modelId != null ? modelId : "";
+        boolean sameModel = !normalized.isBlank() && normalized.equalsIgnoreCase(this.modelId);
+        float nextYawOffset = sameModel ? this.yawOffsetDeg : 0.0f;
         return new ModelAppearanceConfig(
-                modelId, skin, bodygroups, playerColorRgb, flexWeights, scale, poseMode, sequenceName, lookAtPlayer, frozen
+                normalized, skin, bodygroups, playerColorRgb, flexWeights, scale, poseMode, sequenceName, lookAtPlayer, frozen, nextYawOffset
         );
     }
 
     public ModelAppearanceConfig withSkin(int skin) {
         return new ModelAppearanceConfig(
-                modelId, skin, bodygroups, playerColorRgb, flexWeights, scale, poseMode, sequenceName, lookAtPlayer, frozen
+                modelId, skin, bodygroups, playerColorRgb, flexWeights, scale, poseMode, sequenceName, lookAtPlayer, frozen, yawOffsetDeg
         );
     }
 
@@ -96,13 +121,13 @@ public record ModelAppearanceConfig(
         Map<String, Integer> updated = new LinkedHashMap<>(bodygroups);
         updated.put(bodygroupName, Math.max(0, subModelIndex));
         return new ModelAppearanceConfig(
-                modelId, skin, updated, playerColorRgb, flexWeights, scale, poseMode, sequenceName, lookAtPlayer, frozen
+                modelId, skin, updated, playerColorRgb, flexWeights, scale, poseMode, sequenceName, lookAtPlayer, frozen, yawOffsetDeg
         );
     }
 
     public ModelAppearanceConfig withPlayerColorRgb(int playerColorRgb) {
         return new ModelAppearanceConfig(
-                modelId, skin, bodygroups, playerColorRgb, flexWeights, scale, poseMode, sequenceName, lookAtPlayer, frozen
+                modelId, skin, bodygroups, playerColorRgb, flexWeights, scale, poseMode, sequenceName, lookAtPlayer, frozen, yawOffsetDeg
         );
     }
 
@@ -113,37 +138,43 @@ public record ModelAppearanceConfig(
         Map<String, Float> updated = new LinkedHashMap<>(flexWeights);
         updated.put(flexName, clampWeight(weight));
         return new ModelAppearanceConfig(
-                modelId, skin, bodygroups, playerColorRgb, updated, scale, poseMode, sequenceName, lookAtPlayer, frozen
+                modelId, skin, bodygroups, playerColorRgb, updated, scale, poseMode, sequenceName, lookAtPlayer, frozen, yawOffsetDeg
         );
     }
 
     public ModelAppearanceConfig withScale(float scale) {
         return new ModelAppearanceConfig(
-                modelId, skin, bodygroups, playerColorRgb, flexWeights, scale, poseMode, sequenceName, lookAtPlayer, frozen
+                modelId, skin, bodygroups, playerColorRgb, flexWeights, scale, poseMode, sequenceName, lookAtPlayer, frozen, yawOffsetDeg
         );
     }
 
     public ModelAppearanceConfig withPoseMode(String poseMode) {
         return new ModelAppearanceConfig(
-                modelId, skin, bodygroups, playerColorRgb, flexWeights, scale, poseMode, sequenceName, lookAtPlayer, frozen
+                modelId, skin, bodygroups, playerColorRgb, flexWeights, scale, poseMode, sequenceName, lookAtPlayer, frozen, yawOffsetDeg
         );
     }
 
     public ModelAppearanceConfig withSequenceName(String sequenceName) {
         return new ModelAppearanceConfig(
-                modelId, skin, bodygroups, playerColorRgb, flexWeights, scale, poseMode, sequenceName, lookAtPlayer, frozen
+                modelId, skin, bodygroups, playerColorRgb, flexWeights, scale, poseMode, sequenceName, lookAtPlayer, frozen, yawOffsetDeg
         );
     }
 
     public ModelAppearanceConfig withLookAtPlayer(boolean lookAtPlayer) {
         return new ModelAppearanceConfig(
-                modelId, skin, bodygroups, playerColorRgb, flexWeights, scale, poseMode, sequenceName, lookAtPlayer, frozen
+                modelId, skin, bodygroups, playerColorRgb, flexWeights, scale, poseMode, sequenceName, lookAtPlayer, frozen, yawOffsetDeg
         );
     }
 
     public ModelAppearanceConfig withFrozen(boolean frozen) {
         return new ModelAppearanceConfig(
-                modelId, skin, bodygroups, playerColorRgb, flexWeights, scale, poseMode, sequenceName, lookAtPlayer, frozen
+                modelId, skin, bodygroups, playerColorRgb, flexWeights, scale, poseMode, sequenceName, lookAtPlayer, frozen, yawOffsetDeg
+        );
+    }
+
+    public ModelAppearanceConfig withYawOffsetDeg(float yawOffsetDeg) {
+        return new ModelAppearanceConfig(
+                modelId, skin, bodygroups, playerColorRgb, flexWeights, scale, poseMode, sequenceName, lookAtPlayer, frozen, yawOffsetDeg
         );
     }
 
@@ -193,6 +224,17 @@ public record ModelAppearanceConfig(
         return Math.max(0.0f, Math.min(1.0f, value));
     }
 
+    public static float wrapYawOffset(float value) {
+        if (!Float.isFinite(value)) {
+            return 0.0f;
+        }
+        float wrapped = ((value % 360.0f) + 540.0f) % 360.0f - 180.0f;
+        if (wrapped <= -180.0f + 1.0e-5f) {
+            return 180.0f;
+        }
+        return Math.abs(wrapped) < 1.0e-6f ? 0.0f : wrapped;
+    }
+
     private static void encode(RegistryFriendlyByteBuf buf, ModelAppearanceConfig value) {
         ModelAppearanceConfig cfg = value != null ? value : DEFAULT;
         buf.writeUtf(cfg.modelId, MAX_STRING_LENGTH);
@@ -227,6 +269,7 @@ public record ModelAppearanceConfig(
         buf.writeUtf(cfg.sequenceName, MAX_STRING_LENGTH);
         buf.writeBoolean(cfg.lookAtPlayer);
         buf.writeBoolean(cfg.frozen);
+        buf.writeFloat(cfg.yawOffsetDeg);
     }
 
     private static ModelAppearanceConfig decode(RegistryFriendlyByteBuf buf) {
@@ -262,6 +305,7 @@ public record ModelAppearanceConfig(
         String sequenceName = buf.readUtf(MAX_STRING_LENGTH);
         boolean lookAtPlayer = buf.readBoolean();
         boolean frozen = buf.readBoolean();
+        float yawOffsetDeg = buf.readFloat();
 
         return new ModelAppearanceConfig(
                 modelId,
@@ -273,7 +317,8 @@ public record ModelAppearanceConfig(
                 poseMode,
                 sequenceName,
                 lookAtPlayer,
-                frozen
+                frozen,
+                yawOffsetDeg
         );
     }
 }

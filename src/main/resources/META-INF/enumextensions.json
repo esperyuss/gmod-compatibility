@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "enum": "net/minecraft/client/model/HumanoidModel$ArmPose",
+      "name": "GMODMODELS_WEAPON_ONE_HANDED",
+      "constructor": "(ZLnet/neoforged/neoforge/client/IArmPoseTransformer;)V",
+      "parameters": {
+        "class": "com/gmodmodels/client/render/GModVanillaArmPose",
+        "field": "ONE_HANDED_ENUM_PARAMS"
+      }
+    },
+    {
+      "enum": "net/minecraft/client/model/HumanoidModel$ArmPose",
+      "name": "GMODMODELS_WEAPON_TWO_HANDED",
+      "constructor": "(ZLnet/neoforged/neoforge/client/IArmPoseTransformer;)V",
+      "parameters": {
+        "class": "com/gmodmodels/client/render/GModVanillaArmPose",
+        "field": "TWO_HANDED_ENUM_PARAMS"
+      }
+    }
+  ]
+}
