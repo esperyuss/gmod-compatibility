@@ -66,6 +66,33 @@ public final class GpuMeshCache {
         GL30.glBindVertexArray(0);
     }
 
+    public void drawExcludingBones(
+            SourceMesh mesh,
+            Map<String, Float> resolvedFlexWeights,
+            BitSet excludedBones
+    ) {
+        if (mesh == null || mesh.vertexCount() == 0 || mesh.indices().length == 0) {
+            return;
+        }
+        if (excludedBones == null || excludedBones.isEmpty()) {
+            draw(mesh, resolvedFlexWeights);
+            return;
+        }
+        GpuMesh gpu = getOrCreate(mesh);
+        int subsetCount = ensureExcludedArmSubsetEbo(mesh, gpu, excludedBones);
+        if (subsetCount <= 0) {
+            return;
+        }
+
+        updateFlexMorphsIfNeeded(mesh, gpu, resolvedFlexWeights);
+
+        GL30.glBindVertexArray(gpu.vao);
+        GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, gpu.excludedArmEbo);
+        GL11.glDrawElements(GL11.GL_TRIANGLES, subsetCount, GL11.GL_UNSIGNED_INT, 0L);
+        GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, gpu.ebo);
+        GL30.glBindVertexArray(0);
+    }
+
     public void invalidate() {
         for (GpuMesh gpu : cache.values()) {
             gpu.dispose();
@@ -253,6 +280,64 @@ public final class GpuMeshCache {
         return filtered.length;
     }
 
+    private int ensureExcludedArmSubsetEbo(SourceMesh mesh, GpuMesh gpu, BitSet excludedBones) {
+        int bitHash = excludedBones.hashCode();
+        if (gpu.excludedArmChecked && gpu.excludedArmBitSetHash == bitHash) {
+            return gpu.excludedArmIndexCount;
+        }
+        if (gpu.excludedArmEbo != 0) {
+            GL15.glDeleteBuffers(gpu.excludedArmEbo);
+            gpu.excludedArmEbo = 0;
+        }
+        int[] filtered = buildBoneExcludedIndices(mesh, excludedBones);
+        int ebo = 0;
+        if (filtered.length > 0) {
+            GL30.glBindVertexArray(0);
+            ebo = GL15.glGenBuffers();
+            GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, ebo);
+            IntBuffer buf = MemoryUtil.memAllocInt(filtered.length);
+            try {
+                buf.put(filtered).flip();
+                GL15.glBufferData(GL15.GL_ELEMENT_ARRAY_BUFFER, buf, GL15.GL_STATIC_DRAW);
+            } finally {
+                MemoryUtil.memFree(buf);
+            }
+            GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, 0);
+        }
+        gpu.excludedArmEbo = ebo;
+        gpu.excludedArmIndexCount = filtered.length;
+        gpu.excludedArmBitSetHash = bitHash;
+        gpu.excludedArmChecked = true;
+        return filtered.length;
+    }
+
+    public static int[] buildBoneExcludedIndices(SourceMesh mesh, BitSet excludedBones) {
+        int[] indices = mesh.indices();
+        if (excludedBones == null || excludedBones.isEmpty()) {
+            return indices;
+        }
+        int[] boneIds = mesh.boneIds();
+        float[] boneWeights = mesh.boneWeights();
+        int vertCount = mesh.vertexCount();
+
+        int[] tmp = new int[indices.length];
+        int outCount = 0;
+
+        for (int i = 0; i + 2 < indices.length; i += 3) {
+            int i0 = indices[i];
+            int i1 = indices[i + 1];
+            int i2 = indices[i + 2];
+            if (!isArmVertex(i0, vertCount, boneIds, boneWeights, excludedBones)
+                    && !isArmVertex(i1, vertCount, boneIds, boneWeights, excludedBones)
+                    && !isArmVertex(i2, vertCount, boneIds, boneWeights, excludedBones)) {
+                tmp[outCount++] = i0;
+                tmp[outCount++] = i1;
+                tmp[outCount++] = i2;
+            }
+        }
+        return Arrays.copyOf(tmp, outCount);
+    }
+
     public static int[] buildArmFilteredIndices(SourceMesh mesh, BitSet armBoneIndices) {
         int[] indices = mesh.indices();
         int[] boneIds = mesh.boneIds();
@@ -407,6 +492,11 @@ public final class GpuMeshCache {
         int leftArmEbo;
         int leftArmIndexCount;
 
+        boolean excludedArmChecked;
+        int excludedArmEbo;
+        int excludedArmIndexCount;
+        int excludedArmBitSetHash;
+
         GpuMesh(
                 int vao,
                 int posVbo,
@@ -447,6 +537,9 @@ public final class GpuMeshCache {
             }
             if (leftArmEbo != 0) {
                 GL15.glDeleteBuffers(leftArmEbo);
+            }
+            if (excludedArmEbo != 0) {
+                GL15.glDeleteBuffers(excludedArmEbo);
             }
         }
     }

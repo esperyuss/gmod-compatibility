@@ -1,6 +1,7 @@
 package com.gmodmodels.client.api;
 
 import com.gmodmodels.api.ModelAppearanceConfig;
+import com.gmodmodels.common.entity.GModProjectileEntity;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.renderer.entity.EntityRenderer;
 import net.minecraft.client.renderer.entity.EntityRendererProvider;
@@ -26,4 +27,6 @@ public interface IClientModelRenderer {
     void invalidateGpuCaches();
 
     EntityRenderer<Entity> createFigureRenderer(EntityRendererProvider.Context context);
+
+    EntityRenderer<GModProjectileEntity> createProjectileRenderer(EntityRendererProvider.Context context);
 }

@@ -3,6 +3,7 @@ package com.gmodmodels.source.vmt;
 import com.gmodmodels.source.model.SourceMaterial;
 import com.gmodmodels.source.model.SourceTextureData;
 import com.gmodmodels.source.vfs.SourceVfs;
+import com.gmodmodels.source.vtf.SourceStockTextures;
 import org.jetbrains.annotations.Nullable;
 import org.joml.Vector3f;
 
@@ -28,6 +29,7 @@ public final class VmtParser {
             "vertexlitgeneric_dx9",
             "unlitgeneric_dx9",
             "eyerefract_dx9",
+            "eyes_dx9",
             ">=dx90"
     );
 
@@ -67,12 +69,56 @@ public final class VmtParser {
                 .hasPlayerColorProxy(kv.hasPlayerColorProxy());
 
         Map<String, String> p = kv.params();
+        boolean refractShader = isRefractShader(kv.shaderName());
+        boolean eyeRefractShader = isEyeRefractShader(kv.shaderName());
+        boolean eyesShader = isEyesShader(kv.shaderName());
+
+        String baseTex;
+        if (eyeRefractShader) {
+            baseTex = firstNonBlank(p, "$iris", "$basetexture", "$basetexture2", "$texture");
+        } else if (eyesShader) {
+            baseTex = firstNonBlank(p, "$basetexture", "$basetexture2", "$texture");
+        } else {
+            baseTex = firstNonBlank(p, "$basetexture", "$iris", "$basetexture2", "$texture");
+        }
+        if (baseTex == null && refractShader) {
+            baseTex = p.get("$refracttinttexture");
+        }
+        SourceTextureData resolvedBaseTex = (textureResolver != null && baseTex != null)
+                ? textureResolver.resolve(baseTex)
+                : null;
+        builder.baseTexture(resolvedBaseTex);
+
+        if (eyeRefractShader || eyesShader) {
+            String irisTex = p.get("$iris");
+            if (irisTex != null && !irisTex.isBlank()) {
+                if (irisTex.equals(baseTex)) {
+                    builder.irisTexture(resolvedBaseTex);
+                } else if (textureResolver != null) {
+                    builder.irisTexture(textureResolver.resolve(irisTex));
+                }
+            }
+        }
+
+        if (refractShader) {
+            if (resolvedBaseTex == null) {
+                // Pure distortion/refraction materials (e.g. particle/warp1_warp) are often applied
+                // to dummy placeholder arm meshes in c_models to hide them in favor of player c_arms.
+                builder.noDraw(true);
+            } else {
+                if (!p.containsKey("$translucent")) {
+                    builder.translucent(true);
+                }
+                if (!p.containsKey("$color2") && !p.containsKey("$color") && p.containsKey("$refracttint")) {
+                    builder.color2(parseVec3(p.get("$refracttint"), new Vector3f(1.0f, 1.0f, 1.0f), true));
+                }
+            }
+        }
+        if (SourceStockTextures.isTransparentStock(resolvedBaseTex)) {
+            builder.noDraw(true);
+        }
 
         if (textureResolver != null) {
-            String baseTex = firstNonBlank(p, "$basetexture", "$iris", "$basetexture2", "$texture");
-            if (baseTex != null) {
-                builder.baseTexture(textureResolver.resolve(baseTex));
-            }
             String bumpMap = p.get("$bumpmap");
             if (bumpMap != null && !bumpMap.isBlank()) {
                 builder.bumpMap(textureResolver.resolve(bumpMap));
@@ -161,7 +207,15 @@ public final class VmtParser {
             builder.blendTintByBaseAlpha(parseBool(p.get("$blendtintbybasealpha")));
         }
         if (p.containsKey("$alpha")) {
-            builder.alpha(parseFloat(p.get("$alpha"), 1.0f));
+            float alpha = parseFloat(p.get("$alpha"), 1.0f);
+            builder.alpha(alpha);
+            if (alpha <= 0.001f) {
+                builder.noDraw(true);
+            }
+        }
+        if ((p.containsKey("$no_draw") && parseBool(p.get("$no_draw")))
+                || (p.containsKey("$nodraw") && parseBool(p.get("$nodraw")))) {
+            builder.noDraw(true);
         }
 
         return builder.build();
@@ -196,6 +250,30 @@ public final class VmtParser {
             s = s + extension;
         }
         return s;
+    }
+
+    private static boolean isRefractShader(@Nullable String shaderName) {
+        if (shaderName == null) {
+            return false;
+        }
+        String lower = shaderName.trim().toLowerCase(Locale.ROOT);
+        return lower.equals("refract") || lower.startsWith("refract_dx");
+    }
+
+    private static boolean isEyesShader(@Nullable String shaderName) {
+        if (shaderName == null) {
+            return false;
+        }
+        String lower = shaderName.trim().toLowerCase(Locale.ROOT);
+        return lower.equals("eyes") || lower.startsWith("eyes_");
+    }
+
+    private static boolean isEyeRefractShader(@Nullable String shaderName) {
+        if (shaderName == null) {
+            return false;
+        }
+        String lower = shaderName.trim().toLowerCase(Locale.ROOT);
+        return lower.equals("eyerefract") || lower.startsWith("eyerefract_");
     }
 
     private static @Nullable String firstNonBlank(Map<String, String> params, String... keys) {
@@ -285,6 +363,8 @@ public final class VmtParser {
                         rootBlock.scalars.putIfAbsent(entry.getKey(), entry.getValue());
                     }
                 }
+            } else if (!rootBlock.scalars.containsKey("$iris") && dx9.scalars.containsKey("$iris")) {
+                rootBlock.scalars.put("$iris", dx9.scalars.get("$iris"));
             }
             if (hasPlayerColorProxy(dx9)) {
                 foundPlayerColor = true;

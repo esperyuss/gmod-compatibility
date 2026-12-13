@@ -14,6 +14,7 @@ import com.gmodmodels.source.model.LoadedSourceModel;
 import com.gmodmodels.source.model.SourceBodyPart;
 import com.gmodmodels.source.model.SourceBone;
 import com.gmodmodels.source.model.SourceBoneKeyframe;
+import com.gmodmodels.source.model.SourceEyeballProjection;
 import com.gmodmodels.source.model.SourceFlex;
 import com.gmodmodels.source.model.SourceFlexVertAnim;
 import com.gmodmodels.source.model.SourceMaterial;
@@ -437,6 +438,13 @@ public final class SourceModelManager implements ISourceModelManager {
                         }
                     }
 
+                    SourceEyeballProjection eyeballProjection = resolveEyeballProjection(
+                            mdl.bones(),
+                            mdlModel.eyeballs(),
+                            mdlMesh,
+                            positions
+                    );
+
                     meshes.add(new SourceMesh(
                             mdlMesh.materialIndex(),
                             positions,
@@ -446,7 +454,8 @@ public final class SourceModelManager implements ISourceModelManager {
                             boneIds,
                             boneWeights,
                             vtxMesh.indices(),
-                            remappedFlexes
+                            remappedFlexes,
+                            eyeballProjection
                     ));
                 }
                 subModels.add(new SourceSubModel(mdlModel.name(), meshes));
@@ -454,6 +463,58 @@ public final class SourceModelManager implements ISourceModelManager {
             result.add(new SourceBodyPart(mdlBp.name(), mdlBp.base(), subModels));
         }
         return result;
+    }
+
+    private static @Nullable SourceEyeballProjection resolveEyeballProjection(
+            List<SourceBone> bones,
+            List<MdlParser.MdlEyeball> eyeballs,
+            MdlParser.MdlMesh mdlMesh,
+            float[] bindPositions
+    ) {
+        if (mdlMesh.materialType() != MdlParser.STUDIO_MESH_MATERIALTYPE_EYEBALL) {
+            return null;
+        }
+        int eyeIdx = mdlMesh.materialParam();
+        if (eyeIdx < 0 || eyeIdx >= eyeballs.size()) {
+            return null;
+        }
+        MdlParser.MdlEyeball eb = eyeballs.get(eyeIdx);
+        Matrix4f boneToModel = computeBoneToModelMatrix(bones, eb.bone());
+        if (boneToModel == null) {
+            return null;
+        }
+        return SourceEyeballProjection.fromBoneLocal(
+                boneToModel,
+                eb.origin(),
+                eb.zOffset(),
+                eb.up(),
+                eb.forward(),
+                eb.irisScale(),
+                bindPositions
+        );
+    }
+
+    private static @Nullable Matrix4f computeBoneToModelMatrix(List<SourceBone> bones, int boneIndex) {
+        if (boneIndex < 0 || boneIndex >= bones.size()) {
+            return null;
+        }
+        Matrix4f poseToBone = bones.get(boneIndex).poseToBone();
+        if (poseToBone != null && Math.abs(poseToBone.determinant3x3()) > 1.0e-8f) {
+            return new Matrix4f(poseToBone).invert();
+        }
+        List<Integer> chain = new ArrayList<>();
+        int cur = boneIndex;
+        int guard = bones.size() + 1;
+        while (cur >= 0 && cur < bones.size() && guard-- > 0) {
+            chain.add(cur);
+            cur = bones.get(cur).parentIndex();
+        }
+        Matrix4f world = new Matrix4f();
+        for (int i = chain.size() - 1; i >= 0; i--) {
+            SourceBone b = bones.get(chain.get(i));
+            world.translate(b.restPos()).rotate(b.restQuat());
+        }
+        return world;
     }
 
     private static List<String> collectFlexNames(MdlParser.ParsedMdl mdl, List<SourceBodyPart> bodyParts) {
@@ -546,6 +607,9 @@ public final class SourceModelManager implements ISourceModelManager {
                 SourceMaterial.Builder fallbackBuilder = SourceMaterial.builder(cleanName);
                 if (fallbackTex != null) {
                     fallbackBuilder.baseTexture(fallbackTex);
+                    if (SourceStockTextures.isTransparentStock(fallbackTex)) {
+                        fallbackBuilder.noDraw(true);
+                    }
                 }
                 materials.add(fallbackBuilder.build());
             }

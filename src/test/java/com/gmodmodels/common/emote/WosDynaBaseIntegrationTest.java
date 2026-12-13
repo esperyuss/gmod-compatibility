@@ -161,7 +161,12 @@ class WosDynaBaseIntegrationTest {
         assertTrue(WosDynaBaseParser.isDynaBaseStubOrStockMdl("models/f_wos.mdl"));
         assertTrue(WosDynaBaseParser.isDynaBaseStubOrStockMdl("models/z_wos.mdl"));
         assertTrue(WosDynaBaseParser.isDynaBaseStubOrStockMdl("models/player/wiltos/anim_dynamic_maleptr.mdl"));
+        assertTrue(WosDynaBaseParser.isDynaBaseStubOrStockMdl("models/player/wiltos/anim_dynamic_femaler.mdl"));
+        assertTrue(WosDynaBaseParser.isDynaBaseStubOrStockMdl("models/player/wiltos/anim_dynamic_zombier.mdl"));
+        assertTrue(WosDynaBaseParser.isDynaBaseStubOrStockMdl("models/player/wiltos/anim_dynamic_pointer.mdl"));
         assertTrue(WosDynaBaseParser.isDynaBaseStubOrStockMdl("data/wos/dynabase/anim_dynamic_male.dat"));
+        assertFalse(WosDynaBaseParser.isDynaBaseStubOrStockMdl("models/player/wiltos/amod_wos_pack.mdl"));
+        assertFalse(WosDynaBaseParser.isDynaBaseStubOrStockMdl("models/player/wiltos/wos_uap_fortnite_1.mdl"));
         assertFalse(WosDynaBaseParser.isDynaBaseStubOrStockMdl("models/wos/custom_dances/dance_m.mdl"));
     }
 
@@ -356,6 +361,148 @@ class WosDynaBaseIntegrationTest {
         assertNull(catalog.findById("_dynamic_wiltos_enabled_"));
         assertNull(catalog.findById("_base_wiltos_enabled_"));
         assertFalse(catalog.listAll().stream().anyMatch(e -> WosDynaBaseParser.isDynaBaseStubOrStockMdl(e.mdlPath())));
+    }
+
+    @Test
+    void discoversRealWiltosAnimationPacksAndMergesMultipartCategories(@TempDir Path tempDir) throws Exception {
+        Path addonDir = tempDir.resolve("wiltos_uap_synthetic");
+        Files.createDirectories(addonDir.resolve("lua/wos/dynabase/registers"));
+        Files.createDirectories(addonDir.resolve("lua/actmod/am_animc"));
+        Files.createDirectories(addonDir.resolve("models/player/wiltos"));
+
+        Files.writeString(addonDir.resolve("lua/wos/dynabase/registers/test_uap.lua"), """
+                wOS.DynaBase:RegisterSource({
+                    Name = "Ultimate Animation Pack - Fortnite (Part 1)",
+                    Type = WOS_DYNABASE.EXTENSION,
+                    Shared = "models/player/wiltos/wos_uap_fortnite_1.mdl"
+                })
+                wOS.DynaBase:RegisterSource({
+                    Name = "Ultimate Animation Pack - Fortnite (Part 2)",
+                    Type = WOS_DYNABASE.EXTENSION,
+                    Shared = "models/player/wiltos/wos_uap_fortnite_2.mdl"
+                })
+                """);
+
+        Files.writeString(addonDir.resolve("lua/actmod/am_animc/amod_tf2.lua"), """
+                return {
+                    ["tf2_all_aerobic"] = {
+                        Config = {
+                            Anim = "amod_all_aerobic",
+                            Name = "TF2 - All Aerobic"
+                        },
+                        Custom = { Anim = { Time1 = 7.5, Cycle = 0 } }
+                    }
+                }
+                """);
+
+        Files.write(addonDir.resolve("models/player/wiltos/wos_uap_fortnite_1.mdl"),
+                buildSyntheticAnimMdl("player/wiltos/wos_uap_fortnite_1.mdl",
+                        List.of("wOS_UAP_Fortnite_advanced_math"), List.of()));
+        Files.write(addonDir.resolve("models/player/wiltos/wos_uap_fortnite_2.mdl"),
+                buildSyntheticAnimMdl("player/wiltos/wos_uap_fortnite_2.mdl",
+                        List.of("wOS_UAP_Fortnite_groove_jam"), List.of()));
+        Files.write(addonDir.resolve("models/player/wiltos/amod_wos_pack.mdl"),
+                buildSyntheticAnimMdl("player/wiltos/amod_wos_pack.mdl",
+                        List.of("amod_all_aerobic"), List.of()));
+        Files.write(addonDir.resolve("models/player/wiltos/anim_dynamic_maleptr.mdl"),
+                buildSyntheticAnimMdl("player/wiltos/anim_dynamic_maleptr.mdl",
+                        List.of("should_never_load"), List.of()));
+
+        SourceVfs vfs = new SourceVfs(tempDir, false);
+        EmoteCatalog catalog = EmoteCatalog.getInstance();
+        catalog.reload(vfs);
+
+        EmoteDefinition math = catalog.findById("wos_uap_fortnite_advanced_math");
+        EmoteDefinition groove = catalog.findById("wos_uap_fortnite_groove_jam");
+        EmoteDefinition aerobic = catalog.findById("tf2_all_aerobic");
+        assertNotNull(math, "Real UAP pack under models/player/wiltos/ must be discovered");
+        assertNotNull(groove, "Real UAP Part 2 under models/player/wiltos/ must be discovered");
+        assertNotNull(aerobic, "ActMod amod_wos_pack under models/player/wiltos/ must be discovered");
+
+        assertEquals("Ultimate Animation Pack - Fortnite", math.category());
+        assertEquals("Ultimate Animation Pack - Fortnite", groove.category());
+        assertEquals("Advanced Math", math.displayName());
+        assertEquals("Groove Jam", groove.displayName());
+        assertEquals("TF2", aerobic.category());
+        assertNull(catalog.findById("should_never_load"),
+                "DynaBase anim_dynamic_maleptr.mdl stub must still be ignored");
+        assertFalse(vfs.listModels().stream().anyMatch(d -> d.modelId().toLowerCase(Locale.ROOT).contains("wiltos")),
+                "Animation-only wiltos packs must not appear in the model/prop picker");
+    }
+
+    @Test
+    void loadsRealUltimateAnimationPackActModAndWosWithoutLeakingStubs(@TempDir Path tempDir) throws Exception {
+        Path actModUap = resolveOptionalAsset("gmodmodels.test.actModUapGma", "GMODMODELS_TEST_ACTMOD_UAP_GMA");
+        Path wosUap = resolveOptionalAsset("gmodmodels.test.wosUapGma", "GMODMODELS_TEST_WOS_UAP_GMA");
+        Assumptions.assumeTrue(actModUap != null && wosUap != null,
+                "Ultimate Animation Pack GMAs not present locally");
+
+        SourceVfs vfs = new SourceVfs(tempDir.resolve("uap_real"), false);
+        vfs.mountGma(actModUap);
+        vfs.mountGma(wosUap);
+
+        Path dynaBaseZip = resolveOptionalAsset("gmodmodels.test.dynaBaseZip", "GMODMODELS_TEST_DYNABASE_ZIP");
+        if (dynaBaseZip != null && Files.isRegularFile(dynaBaseZip)) {
+            Path extractedDynaBaseGma = tempDir.resolve("dynabase_2916561591.gma");
+            try (ZipFile zip = new ZipFile(dynaBaseZip.toFile())) {
+                ZipEntry entry = zip.getEntry("gmpublisher.gma");
+                if (entry != null) {
+                    try (InputStream in = zip.getInputStream(entry)) {
+                        Files.copy(in, extractedDynaBaseGma);
+                    }
+                    vfs.mountGma(extractedDynaBaseGma);
+                }
+            }
+        }
+
+        assertFalse(vfs.listModels().stream().anyMatch(d -> d.modelId().toLowerCase(Locale.ROOT).contains("wiltos")),
+                "wiltos animation packs must NOT leak into Playermodel/Prop picker");
+
+        EmoteCatalog catalog = EmoteCatalog.getInstance();
+        catalog.reload(vfs);
+
+        long nonBuiltin = catalog.listAll().stream().filter(e -> !e.builtinProcedural()).count();
+        assertTrue(nonBuiltin >= 597, "Expected >= 597 emotes (126 ActMod + 471 wOS UAP), got " + nonBuiltin);
+
+        for (String id : List.of(
+                "arona_dance",
+                "kakalupa_shuffle_1",
+                "tf2_all_aerobic",
+                "wos_uap_fortnite_advanced_math",
+                "wos_uap_mocap_breaking",
+                "wos_uap_other_0_to_100",
+                "wos_uap_tf2_demoman_conga"
+        )) {
+            assertNotNull(catalog.findById(id), "Missing expected UAP emote: " + id);
+        }
+
+        EmoteCatalog.DecodedEmoteClip aronaClip = catalog.loadClip("arona_dance", false);
+        assertNotNull(aronaClip, "Expected arona_dance .ani sequence to decode");
+        assertFalse(aronaClip.sequence().frames().isEmpty());
+
+        EmoteCatalog.DecodedEmoteClip uapClip = catalog.loadClip("wos_uap_fortnite_advanced_math", false);
+        assertNotNull(uapClip, "Expected wos_uap_fortnite_advanced_math inline sequence to decode");
+        assertFalse(uapClip.sequence().frames().isEmpty());
+
+        EmoteDefinition arona = catalog.findById("arona_dance");
+        assertNotNull(arona);
+        assertTrue(arona.hasIcon());
+        assertNotNull(catalog.readAssetBytes(arona.iconPath()));
+        assertTrue(arona.hasAudio());
+        assertNotNull(catalog.readAssetBytes(arona.soundStartPath()));
+
+        Set<String> cats = Set.copyOf(catalog.listCategories());
+        for (String expectedCat : List.of(
+                "Kakalupa Mocap",
+                "Random",
+                "TF2",
+                "Ultimate Animation Pack - Fortnite",
+                "Ultimate Animation Pack - MoCap",
+                "Ultimate Animation Pack - Other",
+                "Ultimate Animation Pack - TF2"
+        )) {
+            assertTrue(cats.contains(expectedCat), "Missing category '" + expectedCat + "' in " + cats);
+        }
     }
 
     /**

@@ -1,6 +1,7 @@
 package com.gmodmodels.client.render;
 
 import com.gmodmodels.animation.EmoteRetargeter;
+import com.gmodmodels.animation.FirstPersonWeaponArms;
 import com.gmodmodels.animation.FlexEvaluator;
 import com.gmodmodels.animation.SourceHandAttachmentResolver;
 import com.gmodmodels.api.AnimationServiceRegistry;
@@ -16,9 +17,11 @@ import com.gmodmodels.client.emote.EmoteIconCache;
 import com.gmodmodels.client.sound.ClientSourceAudioPlayer;
 import com.gmodmodels.client.weapon.ClientWeaponAnimController;
 import com.gmodmodels.common.emote.EmoteCatalog;
+import com.gmodmodels.common.entity.GModProjectileEntity;
 import com.gmodmodels.config.ModClientConfig;
 import com.gmodmodels.source.model.LoadedSourceModel;
 import com.gmodmodels.source.model.SourceBone;
+import com.gmodmodels.source.model.SourceEyeballProjection;
 import com.gmodmodels.source.model.SourceMaterial;
 import com.gmodmodels.source.model.SourceMesh;
 import com.mojang.blaze3d.platform.GlStateManager;
@@ -74,6 +77,7 @@ public final class SourceModelRenderer implements IClientModelRenderer {
     private final SourceTextureManager textureManager = new SourceTextureManager();
     private final GpuMeshCache meshCache = new GpuMeshCache();
     private final Map<String, Long> lastFrameTimesNanos = new ConcurrentHashMap<>();
+    private final Map<String, float[]> visiblePreviewBoundsCache = new ConcurrentHashMap<>();
     private @Nullable ByteBufferBuilder guiPreviewBufferBuilder;
 
     // Scratch CPU buffers for Blaze3D fallback path (render thread only)
@@ -106,6 +110,7 @@ public final class SourceModelRenderer implements IClientModelRenderer {
         textureManager.invalidate();
         meshCache.invalidate();
         lastFrameTimesNanos.clear();
+        visiblePreviewBoundsCache.clear();
         ClientSourceAudioPlayer.getInstance().stopAllEmoteAudio();
         ClientSourceAudioPlayer.getInstance().dispose();
         ClientWeaponAnimController.getInstance().clearAll();
@@ -126,6 +131,11 @@ public final class SourceModelRenderer implements IClientModelRenderer {
     @Override
     public EntityRenderer<Entity> createFigureRenderer(EntityRendererProvider.Context context) {
         return new GModEntityRenderer(context, this);
+    }
+
+    @Override
+    public EntityRenderer<GModProjectileEntity> createProjectileRenderer(EntityRendererProvider.Context context) {
+        return new GModProjectileRenderer(context, this);
     }
 
     @Override
@@ -212,25 +222,13 @@ public final class SourceModelRenderer implements IClientModelRenderer {
             float aspect = (float) vpW / (float) vpH;
             Matrix4f projection = new Matrix4f().perspective((float) Math.toRadians(36.0), aspect, 0.05f, 100.0f);
 
-            float centerY = 0.90f * effectiveConfig.scale();
-            float spanY = 1.80f * effectiveConfig.scale();
-            if (model != null) {
-                float minY = model.hullMin().y * effectiveConfig.scale();
-                float maxY = model.hullMax().y * effectiveConfig.scale();
-                if (Float.isFinite(minY) && Float.isFinite(maxY) && maxY > minY) {
-                    centerY = (minY + maxY) * 0.5f;
-                    spanY = Math.max(0.45f, maxY - minY);
-                }
-            }
-            float distance = (spanY * 1.48f) / Math.max(zoom, 0.25f);
-
-            Matrix4f modelView = new Matrix4f()
-                    .translate(0.0f, 0.0f, -distance)
-                    .rotateX((float) Math.toRadians(pitchDeg))
-                    .rotateY((float) Math.toRadians(yawDeg))
-                    .translate(0.0f, -centerY, 0.0f);
-
             if (model == null) {
+                float distance = (1.80f * effectiveConfig.scale() * 1.48f) / Math.max(zoom, 0.25f);
+                Matrix4f modelView = new Matrix4f()
+                        .translate(0.0f, 0.0f, -distance)
+                        .rotateX((float) Math.toRadians(pitchDeg))
+                        .rotateY((float) Math.toRadians(yawDeg))
+                        .translate(0.0f, -0.90f * effectiveConfig.scale(), 0.0f);
                 renderGuiErrorModel(projection, modelView);
                 return;
             }
@@ -272,6 +270,34 @@ public final class SourceModelRenderer implements IClientModelRenderer {
                 pose = evaluatePose(PREVIEW_INSTANCE_KEY, model, input);
             }
 
+            float centerX = 0.0f;
+            float centerY = 0.90f * effectiveConfig.scale();
+            float centerZ = 0.0f;
+            float spanY = 1.80f * effectiveConfig.scale();
+            float minY = model.hullMin().y * effectiveConfig.scale();
+            float maxY = model.hullMax().y * effectiveConfig.scale();
+            if (Float.isFinite(minY) && Float.isFinite(maxY) && maxY > minY) {
+                centerY = (minY + maxY) * 0.5f;
+                spanY = Math.max(0.45f, maxY - minY);
+            }
+            if (previewEmote == null) {
+                float[] visibleBounds = resolveVisiblePreviewBoundsIfMixed(model, effectiveConfig, pose);
+                if (visibleBounds != null) {
+                    float safeScale = Math.max(0.001f, effectiveConfig.scale());
+                    centerX = visibleBounds[0] * safeScale;
+                    centerY = visibleBounds[1] * safeScale;
+                    centerZ = visibleBounds[2] * safeScale;
+                    spanY = Math.max(0.28f * safeScale, visibleBounds[3] * safeScale);
+                }
+            }
+            float distance = (spanY * 1.48f) / Math.max(zoom, 0.25f);
+
+            Matrix4f modelView = new Matrix4f()
+                    .translate(0.0f, 0.0f, -distance)
+                    .rotateX((float) Math.toRadians(pitchDeg))
+                    .rotateY((float) Math.toRadians(yawDeg))
+                    .translate(-centerX, -centerY, -centerZ);
+
             if (!shouldUseGuiVanillaFallback()) {
                 Vector3f keyDir = new Vector3f(0.55f, 0.72f, 0.65f).normalize();
                 Vector3f fillDir = new Vector3f(-0.65f, 0.35f, -0.55f).normalize();
@@ -282,6 +308,7 @@ public final class SourceModelRenderer implements IClientModelRenderer {
                         model,
                         effectiveConfig,
                         pose,
+                        null,
                         modelView,
                         projection,
                         blockCol,
@@ -327,7 +354,7 @@ public final class SourceModelRenderer implements IClientModelRenderer {
         }
         ModelPoseResult pose = evaluatePose(instanceKey, model, animInput);
         renderResolvedWorldModel(
-                model, config, pose, poseStack, bufferSource, packedLight, overlayCoords, hurtOverlay, partialTick
+                model, config, pose, null, poseStack, bufferSource, packedLight, overlayCoords, hurtOverlay, partialTick
         );
         return pose;
     }
@@ -347,11 +374,32 @@ public final class SourceModelRenderer implements IClientModelRenderer {
             float hurtOverlay,
             float partialTick
     ) {
+        renderPreEvaluatedWorldModel(
+                model, config, pose, null, poseStack, bufferSource, packedLight, overlayCoords, hurtOverlay, partialTick
+        );
+    }
+
+    /**
+     * Renders a model using a pre-evaluated {@link ModelPoseResult}, optionally stripping baked
+     * first-person arm geometry according to {@code excludedArms}.
+     */
+    public void renderPreEvaluatedWorldModel(
+            LoadedSourceModel model,
+            ModelAppearanceConfig config,
+            ModelPoseResult pose,
+            @Nullable FirstPersonWeaponArms.BakedArmMask excludedArms,
+            PoseStack poseStack,
+            MultiBufferSource bufferSource,
+            int packedLight,
+            int overlayCoords,
+            float hurtOverlay,
+            float partialTick
+    ) {
         if (model == null || config == null || pose == null || !shouldRenderCurrentPass()) {
             return;
         }
         renderResolvedWorldModel(
-                model, config, pose, poseStack, bufferSource, packedLight, overlayCoords, hurtOverlay, partialTick
+                model, config, pose, excludedArms, poseStack, bufferSource, packedLight, overlayCoords, hurtOverlay, partialTick
         );
     }
 
@@ -371,7 +419,7 @@ public final class SourceModelRenderer implements IClientModelRenderer {
         if (model == null || config == null || pose == null) {
             return;
         }
-        renderWithBlaze3D(model, config, pose, poseStack, bufferSource, packedLight, overlayCoords);
+        renderWithBlaze3D(model, config, pose, null, poseStack, bufferSource, packedLight, overlayCoords);
     }
 
     /**
@@ -450,6 +498,7 @@ public final class SourceModelRenderer implements IClientModelRenderer {
             LoadedSourceModel model,
             ModelAppearanceConfig config,
             ModelPoseResult pose,
+            @Nullable FirstPersonWeaponArms.BakedArmMask excludedArms,
             PoseStack poseStack,
             MultiBufferSource bufferSource,
             int packedLight,
@@ -480,6 +529,7 @@ public final class SourceModelRenderer implements IClientModelRenderer {
                     model,
                     config,
                     pose,
+                    excludedArms,
                     modelView,
                     projection,
                     lights.blockColor,
@@ -497,6 +547,7 @@ public final class SourceModelRenderer implements IClientModelRenderer {
                     model,
                     config,
                     pose,
+                    excludedArms,
                     poseStack,
                     bufferSource,
                     packedLight,
@@ -624,6 +675,7 @@ public final class SourceModelRenderer implements IClientModelRenderer {
             LoadedSourceModel model,
             ModelAppearanceConfig config,
             ModelPoseResult pose,
+            @Nullable FirstPersonWeaponArms.BakedArmMask excludedArms,
             Matrix4f modelView,
             Matrix4f projection,
             Vector3f blockLightColor,
@@ -647,7 +699,7 @@ public final class SourceModelRenderer implements IClientModelRenderer {
 
         List<SourceMesh> opaqueMeshes = new ArrayList<>();
         List<SourceMesh> translucentMeshes = new ArrayList<>();
-        partitionMeshes(model, config.skin(), activeMeshes, opaqueMeshes, translucentMeshes);
+        partitionMeshes(model, config.skin(), activeMeshes, excludedArms, opaqueMeshes, translucentMeshes);
 
         Matrix3f normalMatrix = new Matrix3f(modelView).invert().transpose();
         Vector3f playerColor = unpackRgb(config.playerColorRgb());
@@ -668,8 +720,13 @@ public final class SourceModelRenderer implements IClientModelRenderer {
 
             for (SourceMesh mesh : opaqueMeshes) {
                 SourceMaterial mat = resolveMaterial(model, config.skin(), mesh);
-                bindMaterialAndConfigureCull(mat, playerColor, mirrored);
-                meshCache.draw(mesh, pose.resolvedFlexWeights());
+                bindMaterialAndConfigureCull(mat, mesh.eyeballProjection(), playerColor, mirrored);
+                BitSet exclBones = excludedArms != null ? excludedArms.excludedBonesFor(mesh) : null;
+                if (exclBones != null && !exclBones.isEmpty()) {
+                    meshCache.drawExcludingBones(mesh, pose.resolvedFlexWeights(), exclBones);
+                } else {
+                    meshCache.draw(mesh, pose.resolvedFlexWeights());
+                }
             }
 
             // Pass 2: Translucent and additive meshes with depth-write disabled
@@ -692,8 +749,13 @@ public final class SourceModelRenderer implements IClientModelRenderer {
                                 GL11.GL_ONE, GL11.GL_ONE_MINUS_SRC_ALPHA
                         );
                     }
-                    bindMaterialAndConfigureCull(mat, playerColor, mirrored);
-                    meshCache.draw(mesh, pose.resolvedFlexWeights());
+                    bindMaterialAndConfigureCull(mat, mesh.eyeballProjection(), playerColor, mirrored);
+                    BitSet exclBones = excludedArms != null ? excludedArms.excludedBonesFor(mesh) : null;
+                    if (exclBones != null && !exclBones.isEmpty()) {
+                        meshCache.drawExcludingBones(mesh, pose.resolvedFlexWeights(), exclBones);
+                    } else {
+                        meshCache.draw(mesh, pose.resolvedFlexWeights());
+                    }
                 }
 
                 GlStateManager._depthMask(true);
@@ -767,11 +829,14 @@ public final class SourceModelRenderer implements IClientModelRenderer {
             List<SourceMesh> translucentMeshes = new ArrayList<>();
             for (SourceMesh mesh : activeMeshes) {
                 SourceMaterial mat = resolveMaterial(model, config.skin(), mesh);
+                if (mat != null && mat.isInvisible()) {
+                    continue;
+                }
                 if (mat != null && (mat.translucent() || mat.additive())) {
                     translucentMeshes.add(mesh);
                     continue;
                 }
-                bindMaterialAndConfigureCull(mat, playerColor, mirrored);
+                bindMaterialAndConfigureCull(mat, mesh.eyeballProjection(), playerColor, mirrored);
                 if (rightArmBones != null) {
                     meshCache.drawArmSubset(mesh, pose.resolvedFlexWeights(), rightArmBones, true);
                 }
@@ -796,7 +861,7 @@ public final class SourceModelRenderer implements IClientModelRenderer {
                                 GL11.GL_ONE, GL11.GL_ONE_MINUS_SRC_ALPHA
                         );
                     }
-                    bindMaterialAndConfigureCull(mat, playerColor, mirrored);
+                    bindMaterialAndConfigureCull(mat, mesh.eyeballProjection(), playerColor, mirrored);
                     if (rightArmBones != null) {
                         meshCache.drawArmSubset(mesh, pose.resolvedFlexWeights(), rightArmBones, true);
                     }
@@ -809,7 +874,22 @@ public final class SourceModelRenderer implements IClientModelRenderer {
         }
     }
 
-    private void bindMaterialAndConfigureCull(@Nullable SourceMaterial mat, Vector3f playerColor, boolean mirrored) {
+    private static int resolveEyeMode(@Nullable SourceMaterial mat) {
+        if (mat == null || !mat.isEyeShader() || mat.irisTexture() == null) {
+            return 0;
+        }
+        if (mat.isEyeRefractShader() || mat.baseTexture() == null) {
+            return 2;
+        }
+        return 1;
+    }
+
+    private void bindMaterialAndConfigureCull(
+            @Nullable SourceMaterial mat,
+            @Nullable SourceEyeballProjection eyeProjection,
+            Vector3f playerColor,
+            boolean mirrored
+    ) {
         int frontFace = mirrored ? GL11.GL_CW : GL11.GL_CCW;
         if (mat == null) {
             bindTextureUnit(0, textureManager.getMissingCheckerGlId());
@@ -817,6 +897,7 @@ public final class SourceModelRenderer implements IClientModelRenderer {
             bindTextureUnit(2, textureManager.getBlackMaskGlId());
             bindTextureUnit(3, textureManager.getWhiteGlId());
             bindTextureUnit(4, textureManager.getBlackMaskGlId());
+            bindTextureUnit(SourceShaderProgram.IRIS_TEXTURE_UNIT, textureManager.getWhiteGlId());
 
             GlStateManager._enableCull();
             GL11.glCullFace(GL11.GL_BACK);
@@ -830,6 +911,7 @@ public final class SourceModelRenderer implements IClientModelRenderer {
                     false, 4.0f, 1.0f, false,
                     ones, ones, ones, 1.0f
             );
+            shaderProgram.setEyeUniforms(0, null);
             return;
         }
 
@@ -841,6 +923,7 @@ public final class SourceModelRenderer implements IClientModelRenderer {
             GL11.glFrontFace(frontFace);
         }
 
+        int eyeMode = resolveEyeMode(mat);
         boolean hasBump = mat.bumpMap() != null;
         boolean hasPhongExpTex = mat.phongExponentTexture() != null;
         boolean hasLightwarp = mat.lightwarpTexture() != null;
@@ -851,6 +934,10 @@ public final class SourceModelRenderer implements IClientModelRenderer {
         bindTextureUnit(2, textureManager.getOrUploadMaskTexture(mat.phongExponentTexture()));
         bindTextureUnit(3, textureManager.getOrUploadLightwarpTexture(mat.lightwarpTexture()));
         bindTextureUnit(4, textureManager.getOrUploadMaskTexture(mat.selfIllumMask()));
+        bindTextureUnit(
+                SourceShaderProgram.IRIS_TEXTURE_UNIT,
+                eyeMode != 0 ? textureManager.getOrUploadIrisTexture(mat.irisTexture()) : textureManager.getWhiteGlId()
+        );
 
         Vector3f effectiveColor2 = mat.hasPlayerColorProxy() ? new Vector3f(1.0f, 1.0f, 1.0f) : mat.color2();
         Vector3f effectivePlayerColor = mat.hasPlayerColorProxy() ? playerColor : new Vector3f(1.0f, 1.0f, 1.0f);
@@ -882,6 +969,7 @@ public final class SourceModelRenderer implements IClientModelRenderer {
                 mat.selfIllumTint(),
                 mat.alpha()
         );
+        shaderProgram.setEyeUniforms(eyeMode, eyeMode != 0 ? eyeProjection : null);
     }
 
     private static void bindTextureUnit(int unit, int glTextureId) {
@@ -896,6 +984,7 @@ public final class SourceModelRenderer implements IClientModelRenderer {
             LoadedSourceModel model,
             ModelAppearanceConfig config,
             ModelPoseResult pose,
+            @Nullable FirstPersonWeaponArms.BakedArmMask excludedArms,
             PoseStack poseStack,
             MultiBufferSource bufferSource,
             int packedLight,
@@ -907,14 +996,36 @@ public final class SourceModelRenderer implements IClientModelRenderer {
         }
         List<SourceMesh> opaqueMeshes = new ArrayList<>();
         List<SourceMesh> translucentMeshes = new ArrayList<>();
-        partitionMeshes(model, config.skin(), activeMeshes, opaqueMeshes, translucentMeshes);
+        partitionMeshes(model, config.skin(), activeMeshes, excludedArms, opaqueMeshes, translucentMeshes);
 
         for (SourceMesh mesh : opaqueMeshes) {
-            emitBlaze3DMesh(model, config, pose, mesh, null, poseStack, bufferSource, packedLight, overlayCoords);
+            emitBlaze3DMeshFiltered(model, config, pose, mesh, excludedArms, poseStack, bufferSource, packedLight, overlayCoords);
         }
         for (SourceMesh mesh : translucentMeshes) {
-            emitBlaze3DMesh(model, config, pose, mesh, null, poseStack, bufferSource, packedLight, overlayCoords);
+            emitBlaze3DMeshFiltered(model, config, pose, mesh, excludedArms, poseStack, bufferSource, packedLight, overlayCoords);
         }
+    }
+
+    private void emitBlaze3DMeshFiltered(
+            LoadedSourceModel model,
+            ModelAppearanceConfig config,
+            ModelPoseResult pose,
+            SourceMesh mesh,
+            @Nullable FirstPersonWeaponArms.BakedArmMask excludedArms,
+            PoseStack poseStack,
+            MultiBufferSource bufferSource,
+            int packedLight,
+            int overlayCoords
+    ) {
+        BitSet exclBones = excludedArms != null ? excludedArms.excludedBonesFor(mesh) : null;
+        if (exclBones != null && !exclBones.isEmpty()) {
+            int[] filtered = GpuMeshCache.buildBoneExcludedIndices(mesh, exclBones);
+            if (filtered.length > 0) {
+                emitBlaze3DMesh(model, config, pose, mesh, filtered, poseStack, bufferSource, packedLight, overlayCoords);
+            }
+            return;
+        }
+        emitBlaze3DMesh(model, config, pose, mesh, null, poseStack, bufferSource, packedLight, overlayCoords);
     }
 
     private void renderArmWithBlaze3D(
@@ -929,7 +1040,7 @@ public final class SourceModelRenderer implements IClientModelRenderer {
     ) {
         for (SourceMesh mesh : activeMeshes) {
             SourceMaterial mat = resolveMaterial(model, config.skin(), mesh);
-            if (mat != null && (mat.translucent() || mat.additive())) {
+            if (mat != null && (mat.isInvisible() || mat.translucent() || mat.additive())) {
                 continue;
             }
             int[] filteredIndices = GpuMeshCache.buildArmFilteredIndices(mesh, armBones);
@@ -980,6 +1091,7 @@ public final class SourceModelRenderer implements IClientModelRenderer {
                     model,
                     config,
                     pose,
+                    null,
                     guiPose,
                     previewBuf,
                     LightTexture.FULL_BRIGHT,
@@ -1006,11 +1118,18 @@ public final class SourceModelRenderer implements IClientModelRenderer {
         }
 
         SourceMaterial mat = resolveMaterial(model, config.skin(), mesh);
+        if (mat != null && mat.isInvisible()) {
+            return;
+        }
+        int eyeMode = resolveEyeMode(mat);
         boolean forceOpaqueAlpha = Blaze3DMeshUtil.shouldForceOpaqueAlpha(mat);
-        ResourceLocation texLoc = textureManager.getOrUploadMinecraftBaseTexture(
-                mat != null ? mat.baseTexture() : null,
-                forceOpaqueAlpha
-        );
+        ResourceLocation texLoc = (eyeMode != 0)
+                ? textureManager.getOrUploadMinecraftEyeTexture(mat)
+                : textureManager.getOrUploadMinecraftBaseTexture(
+                        mat != null ? mat.baseTexture() : null,
+                        forceOpaqueAlpha
+                );
+        SourceEyeballProjection eyeProj = (eyeMode != 0) ? mesh.eyeballProjection() : null;
 
         boolean translucent = mat != null && (mat.translucent() || mat.additive());
         boolean fullBright = mat != null && (mat.selfIllum() || mat.isUnlit());
@@ -1069,6 +1188,32 @@ public final class SourceModelRenderer implements IClientModelRenderer {
                     || i2 < 0 || i2 >= vertCount) {
                 continue;
             }
+            if (eyeProj != null) {
+                int p0 = i0 * 3;
+                int p1 = i1 * 3;
+                int p2 = i2 * 3;
+                boolean backTri = eyeProj.projectForward(cpuMorphedPos[p0], cpuMorphedPos[p0 + 1], cpuMorphedPos[p0 + 2]) < 0.0f
+                        && eyeProj.projectForward(cpuMorphedPos[p1], cpuMorphedPos[p1 + 1], cpuMorphedPos[p1 + 2]) < 0.0f
+                        && eyeProj.projectForward(cpuMorphedPos[p2], cpuMorphedPos[p2 + 1], cpuMorphedPos[p2 + 2]) < 0.0f;
+                float u0 = backTri ? 0.0f : eyeProj.projectU(cpuMorphedPos[p0], cpuMorphedPos[p0 + 1], cpuMorphedPos[p0 + 2]);
+                float v0 = backTri ? 0.0f : eyeProj.projectV(cpuMorphedPos[p0], cpuMorphedPos[p0 + 1], cpuMorphedPos[p0 + 2]);
+                float u1 = backTri ? 0.0f : eyeProj.projectU(cpuMorphedPos[p1], cpuMorphedPos[p1 + 1], cpuMorphedPos[p1 + 2]);
+                float v1 = backTri ? 0.0f : eyeProj.projectV(cpuMorphedPos[p1], cpuMorphedPos[p1 + 1], cpuMorphedPos[p1 + 2]);
+                float u2 = backTri ? 0.0f : eyeProj.projectU(cpuMorphedPos[p2], cpuMorphedPos[p2 + 1], cpuMorphedPos[p2 + 2]);
+                float v2 = backTri ? 0.0f : eyeProj.projectV(cpuMorphedPos[p2], cpuMorphedPos[p2 + 1], cpuMorphedPos[p2 + 2]);
+                if (mirrored) {
+                    emitBlaze3DVertexUv(consumer, stackPose, poseMat, tmpNormal, i0, u0, v0, r, g, b, a, overlayCoords, effectiveLight);
+                    emitBlaze3DVertexUv(consumer, stackPose, poseMat, tmpNormal, i2, u2, v2, r, g, b, a, overlayCoords, effectiveLight);
+                    emitBlaze3DVertexUv(consumer, stackPose, poseMat, tmpNormal, i1, u1, v1, r, g, b, a, overlayCoords, effectiveLight);
+                    emitBlaze3DVertexUv(consumer, stackPose, poseMat, tmpNormal, i1, u1, v1, r, g, b, a, overlayCoords, effectiveLight);
+                } else {
+                    emitBlaze3DVertexUv(consumer, stackPose, poseMat, tmpNormal, i0, u0, v0, r, g, b, a, overlayCoords, effectiveLight);
+                    emitBlaze3DVertexUv(consumer, stackPose, poseMat, tmpNormal, i1, u1, v1, r, g, b, a, overlayCoords, effectiveLight);
+                    emitBlaze3DVertexUv(consumer, stackPose, poseMat, tmpNormal, i2, u2, v2, r, g, b, a, overlayCoords, effectiveLight);
+                    emitBlaze3DVertexUv(consumer, stackPose, poseMat, tmpNormal, i2, u2, v2, r, g, b, a, overlayCoords, effectiveLight);
+                }
+                continue;
+            }
             if (mirrored) {
                 emitBlaze3DVertex(consumer, stackPose, poseMat, uvs, tmpNormal, i0, r, g, b, a, overlayCoords, effectiveLight);
                 emitBlaze3DVertex(consumer, stackPose, poseMat, uvs, tmpNormal, i2, r, g, b, a, overlayCoords, effectiveLight);
@@ -1097,6 +1242,27 @@ public final class SourceModelRenderer implements IClientModelRenderer {
             int overlayCoords,
             int effectiveLight
     ) {
+        int uvBase = idx * 2;
+        float u = (uvBase + 1 < uvs.length && Float.isFinite(uvs[uvBase])) ? uvs[uvBase] : 0.0f;
+        float v = (uvBase + 1 < uvs.length && Float.isFinite(uvs[uvBase + 1])) ? uvs[uvBase + 1] : 0.0f;
+        emitBlaze3DVertexUv(consumer, stackPose, poseMat, tmpNormal, idx, u, v, r, g, b, a, overlayCoords, effectiveLight);
+    }
+
+    private void emitBlaze3DVertexUv(
+            VertexConsumer consumer,
+            PoseStack.Pose stackPose,
+            Matrix4f poseMat,
+            Vector3f tmpNormal,
+            int idx,
+            float u,
+            float v,
+            int r,
+            int g,
+            int b,
+            int a,
+            int overlayCoords,
+            int effectiveLight
+    ) {
         int pBase = idx * 3;
         float px = cpuSkinnedPos[pBase];
         float py = cpuSkinnedPos[pBase + 1];
@@ -1104,10 +1270,8 @@ public final class SourceModelRenderer implements IClientModelRenderer {
         if (!Float.isFinite(px)) px = 0.0f;
         if (!Float.isFinite(py)) py = 0.0f;
         if (!Float.isFinite(pz)) pz = 0.0f;
-
-        int uvBase = idx * 2;
-        float u = (uvBase + 1 < uvs.length && Float.isFinite(uvs[uvBase])) ? uvs[uvBase] : 0.0f;
-        float v = (uvBase + 1 < uvs.length && Float.isFinite(uvs[uvBase + 1])) ? uvs[uvBase + 1] : 0.0f;
+        if (!Float.isFinite(u)) u = 0.0f;
+        if (!Float.isFinite(v)) v = 0.0f;
 
         float nx = cpuSkinnedNorm[pBase];
         float ny = cpuSkinnedNorm[pBase + 1];
@@ -1254,17 +1418,149 @@ public final class SourceModelRenderer implements IClientModelRenderer {
             LoadedSourceModel model,
             int skin,
             List<SourceMesh> activeMeshes,
+            @Nullable FirstPersonWeaponArms.BakedArmMask excludedArms,
             List<SourceMesh> opaqueOut,
             List<SourceMesh> translucentOut
     ) {
         for (SourceMesh mesh : activeMeshes) {
+            if (excludedArms != null && excludedArms.isMeshFullyExcluded(mesh)) {
+                continue;
+            }
             SourceMaterial mat = resolveMaterial(model, skin, mesh);
+            if (mat != null && mat.isInvisible()) {
+                continue;
+            }
             if (mat != null && (mat.translucent() || mat.additive())) {
                 translucentOut.add(mesh);
             } else {
                 opaqueOut.add(mesh);
             }
         }
+    }
+
+    private float @Nullable [] resolveVisiblePreviewBoundsIfMixed(
+            LoadedSourceModel model,
+            ModelAppearanceConfig config,
+            ModelPoseResult pose
+    ) {
+        List<SourceMesh> activeMeshes = model.collectActiveMeshes(config.bodygroups());
+        if (activeMeshes.isEmpty()) {
+            return null;
+        }
+        boolean hasInvisible = false;
+        boolean hasVisible = false;
+        for (SourceMesh mesh : activeMeshes) {
+            SourceMaterial mat = resolveMaterial(model, config.skin(), mesh);
+            if (mat != null && mat.isInvisible()) {
+                hasInvisible = true;
+            } else {
+                hasVisible = true;
+            }
+        }
+        if (!hasInvisible || !hasVisible) {
+            return null;
+        }
+
+        String cacheKey = model.modelId() + "|" + config.skin() + "|" + config.bodygroups();
+        float[] cached = visiblePreviewBoundsCache.get(cacheKey);
+        if (cached != null) {
+            return cached;
+        }
+
+        float safeScale = Math.max(0.001f, config.scale());
+        float invScale = 1.0f / safeScale;
+        Matrix4f[] skinMatrices = pose.skinningMatrices();
+        int boneCount = skinMatrices.length;
+
+        float minX = Float.POSITIVE_INFINITY;
+        float minY = Float.POSITIVE_INFINITY;
+        float minZ = Float.POSITIVE_INFINITY;
+        float maxX = Float.NEGATIVE_INFINITY;
+        float maxY = Float.NEGATIVE_INFINITY;
+        float maxZ = Float.NEGATIVE_INFINITY;
+        boolean anyVertex = false;
+
+        for (SourceMesh mesh : activeMeshes) {
+            SourceMaterial mat = resolveMaterial(model, config.skin(), mesh);
+            if (mat != null && mat.isInvisible()) {
+                continue;
+            }
+            int vertCount = mesh.vertexCount();
+            float[] pos = mesh.positions();
+            int[] boneIds = mesh.boneIds();
+            float[] weights = mesh.boneWeights();
+            for (int v = 0; v < vertCount; v++) {
+                int p3 = v * 3;
+                if (p3 + 2 >= pos.length) {
+                    break;
+                }
+                float px = pos[p3];
+                float py = pos[p3 + 1];
+                float pz = pos[p3 + 2];
+
+                float sx = 0.0f;
+                float sy = 0.0f;
+                float sz = 0.0f;
+                float totalW = 0.0f;
+                int b4 = v * 4;
+                if (boneCount > 0 && b4 + 3 < boneIds.length && b4 + 3 < weights.length) {
+                    for (int k = 0; k < 4; k++) {
+                        float w = Math.max(0.0f, weights[b4 + k]);
+                        int id = boneIds[b4 + k];
+                        if (w > 0.0f && id >= 0 && id < boneCount && skinMatrices[id] != null) {
+                            totalW += w;
+                        }
+                    }
+                    if (totalW > 1e-5f) {
+                        float invW = 1.0f / totalW;
+                        for (int k = 0; k < 4; k++) {
+                            float w = Math.max(0.0f, weights[b4 + k]);
+                            int id = boneIds[b4 + k];
+                            if (w <= 0.0f || id < 0 || id >= boneCount) {
+                                continue;
+                            }
+                            Matrix4f m = skinMatrices[id];
+                            if (m == null) {
+                                continue;
+                            }
+                            float nw = w * invW;
+                            sx += (m.m00() * px + m.m10() * py + m.m20() * pz + m.m30()) * nw;
+                            sy += (m.m01() * px + m.m11() * py + m.m21() * pz + m.m31()) * nw;
+                            sz += (m.m02() * px + m.m12() * py + m.m22() * pz + m.m32()) * nw;
+                        }
+                    }
+                }
+                if (totalW <= 1e-5f) {
+                    sx = px;
+                    sy = py;
+                    sz = pz;
+                } else {
+                    sx *= invScale;
+                    sy *= invScale;
+                    sz *= invScale;
+                }
+                if (!Float.isFinite(sx) || !Float.isFinite(sy) || !Float.isFinite(sz)) {
+                    continue;
+                }
+                minX = Math.min(minX, sx);
+                minY = Math.min(minY, sy);
+                minZ = Math.min(minZ, sz);
+                maxX = Math.max(maxX, sx);
+                maxY = Math.max(maxY, sy);
+                maxZ = Math.max(maxZ, sz);
+                anyVertex = true;
+            }
+        }
+        if (!anyVertex) {
+            return null;
+        }
+        float cx = (minX + maxX) * 0.5f;
+        float cy = (minY + maxY) * 0.5f;
+        float cz = (minZ + maxZ) * 0.5f;
+        float span = Math.max(maxX - minX, Math.max(maxY - minY, maxZ - minZ));
+        float[] result = new float[]{cx, cy, cz, span};
+        visiblePreviewBoundsCache.put(cacheKey, result);
+        return result;
     }
 
     private static @Nullable SourceMaterial resolveMaterial(LoadedSourceModel model, int skin, SourceMesh mesh) {

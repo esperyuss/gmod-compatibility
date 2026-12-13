@@ -14,6 +14,7 @@ import com.gmodmodels.common.registry.ModItems;
 import com.gmodmodels.common.weapon.TfaSwepData;
 import com.gmodmodels.common.weapon.WeaponLuaHints;
 import com.gmodmodels.source.model.LoadedSourceModel;
+import com.gmodmodels.source.model.SourceMaterial;
 import com.gmodmodels.source.model.SourceMesh;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
@@ -41,6 +42,7 @@ import org.jetbrains.annotations.Nullable;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -357,7 +359,17 @@ public final class GModWeaponItemRenderer extends BlockEntityWithoutLevelRendere
         float maxZ = Float.NEGATIVE_INFINITY;
 
         Matrix4f[] skin = pose.skinningMatrices();
-        List<SourceMesh> meshes = model.collectActiveMeshes(Map.of());
+        List<SourceMesh> activeMeshes = model.collectActiveMeshes(Map.of());
+        List<SourceMaterial> materials = model.materials();
+        List<SourceMesh> visibleMeshes = new ArrayList<>(activeMeshes.size());
+        for (SourceMesh mesh : activeMeshes) {
+            int matIdx = model.resolveMaterialIndex(0, mesh.materialIndex());
+            if (matIdx >= 0 && matIdx < materials.size() && materials.get(matIdx).isInvisible()) {
+                continue;
+            }
+            visibleMeshes.add(mesh);
+        }
+        List<SourceMesh> meshes = !visibleMeshes.isEmpty() ? visibleMeshes : activeMeshes;
         boolean anyVertex = false;
 
         for (SourceMesh mesh : meshes) {

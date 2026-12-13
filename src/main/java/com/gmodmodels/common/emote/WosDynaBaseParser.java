@@ -27,7 +27,7 @@ import java.util.regex.Pattern;
  *
  * <p>Automatically filters out {@code Core = true} base packs, {@code WOS_DYNABASE.REANIMATION}
  * stock locomotion replacers, DynaBase binary-patch template stubs ({@code models/{m,f,z}_anm.mdl},
- * {@code models/player/wiltos/*}, {@code data/wos/dynabase/*}), and relocated GMod stock locomotion
+ * {@code models/player/wiltos/anim_dynamic_*}, {@code data/wos/dynabase/*}), and relocated GMod stock locomotion
  * archives ({@code models/{m,f,z}_wos.mdl}).
  */
 public final class WosDynaBaseParser {
@@ -134,16 +134,16 @@ public final class WosDynaBaseParser {
         }
         if (norm.startsWith("data/wos/dynabase/")
                 || norm.startsWith("wos/dynabase/")
-                || norm.startsWith("models/player/wiltos/")) {
+                || norm.startsWith("models/player/wiltos/anim_dynamic_")) {
             return true;
         }
         if (DYNA_BASE_STUB_OR_STOCK_MDLS.contains(norm)) {
             return true;
         }
-        // Also catch unprefixed variants like "m_anm.mdl" or "player/wiltos/..."
+        // Also catch unprefixed variants like "m_anm.mdl" or "player/wiltos/anim_dynamic_..."
         if (!norm.startsWith("models/")) {
             String withModels = "models/" + norm;
-            if (withModels.startsWith("models/player/wiltos/")
+            if (withModels.startsWith("models/player/wiltos/anim_dynamic_")
                     || DYNA_BASE_STUB_OR_STOCK_MDLS.contains(withModels)) {
                 return true;
             }

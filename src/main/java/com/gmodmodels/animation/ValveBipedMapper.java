@@ -167,6 +167,18 @@ public final class ValveBipedMapper {
         registerFallback("bip_hand_r", ValveBipedBone.R_HAND);
         registerFallback("bip_r_hand", ValveBipedBone.R_HAND);
 
+        // UE4 Mannequin arm conventions
+        registerFallback("clavicle_l", ValveBipedBone.L_CLAVICLE);
+        registerFallback("upperarm_l", ValveBipedBone.L_UPPERARM);
+        registerFallback("lowerarm_l", ValveBipedBone.L_FOREARM);
+        registerFallback("forearm_l", ValveBipedBone.L_FOREARM);
+        registerFallback("hand_l", ValveBipedBone.L_HAND);
+        registerFallback("clavicle_r", ValveBipedBone.R_CLAVICLE);
+        registerFallback("upperarm_r", ValveBipedBone.R_UPPERARM);
+        registerFallback("lowerarm_r", ValveBipedBone.R_FOREARM);
+        registerFallback("forearm_r", ValveBipedBone.R_FOREARM);
+        registerFallback("hand_r", ValveBipedBone.R_HAND);
+
         registerFallback("bip_hip_l", ValveBipedBone.L_THIGH);
         registerFallback("bip_thigh_l", ValveBipedBone.L_THIGH);
         registerFallback("bip_l_thigh", ValveBipedBone.L_THIGH);

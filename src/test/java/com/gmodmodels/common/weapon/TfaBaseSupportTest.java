@@ -1,7 +1,12 @@
 package com.gmodmodels.common.weapon;
 
+import com.gmodmodels.animation.SkeletonSolver;
+import com.gmodmodels.animation.ValveBipedMapper;
 import com.gmodmodels.animation.WeaponAnimPlaybackState;
+import com.gmodmodels.animation.WeaponArmRetargeter;
+import com.gmodmodels.api.EntityAnimInput;
 import com.gmodmodels.api.GModWeaponConfig;
+import com.gmodmodels.api.ModelAppearanceConfig;
 import com.gmodmodels.api.ModelPoseResult;
 import com.gmodmodels.api.SourceModelDescriptor;
 import com.gmodmodels.api.SourceModelMetadata;
@@ -441,6 +446,58 @@ class TfaBaseSupportTest {
                     .allMatch(it -> it.kind() == EntryKind.MODEL);
             assertTrue(acogAsModel, "TFA Base attachments must classify as MODEL, not WEAPON");
         }
+
+        // Third-person c_arms leaf-proxy retargeting: c_battlebat must dynamically move BOTH hands & bat
+        assertTrue(WeaponArmRetargeter.hasRetargetableArms(vm),
+                "c_battlebat leaf-proxy c_arms rig must be retargetable");
+        assertFalse(WeaponArmRetargeter.hasBakedArmMeshes(vm));
+
+        LoadedSourceModel player = manager.getOrLoad("builtin:gmod_test_dummy");
+        assertNotNull(player);
+        EntityAnimInput dummyInput = new EntityAnimInput(
+                0f, 0f, 0f, 0f, 0f, 0f, 0f,
+                false, false, true, false, false, false, false, false,
+                new Vector3f(), 0f,
+                ModelAppearanceConfig.DEFAULT.withModelId(player.modelId())
+        );
+        SkeletonSolver.SolvedSkeleton solved = SkeletonSolver.solve(player, dummyInput, null, null);
+        ModelPoseResult basePose = new ModelPoseResult(solved.skinningMatrices(), solved.worldBoneMatrices(), java.util.Map.of());
+
+        WeaponAnimPlaybackState pb = new WeaponAnimPlaybackState();
+        pb.bind(vm, manager.getMetadata(vm.modelId()), metalHints.tfa());
+        pb.playSequence("idle", false);
+        for (int i = 0; i < 6; i++) {
+            pb.advance(vm, manager.getMetadata(vm.modelId()), 0.05f, false, false, false, true, false);
+        }
+        WeaponAnimPlaybackState.SourcePose idleSrc = pb.evaluateSourcePose(vm);
+
+        pb.playSequence("swing1", false);
+        for (int i = 0; i < 10; i++) {
+            pb.advance(vm, manager.getMetadata(vm.modelId()), 0.05f, false, false, false, true, false);
+        }
+        WeaponAnimPlaybackState.SourcePose swingSrc = pb.evaluateSourcePose(vm);
+
+        ModelPoseResult idlePose = WeaponArmRetargeter.applyThirdPersonWeaponArms(
+                player, basePose, vm, idleSrc, true, true, 0f, 0f, player.recommendedScale());
+        ModelPoseResult swingPose = WeaponArmRetargeter.applyThirdPersonWeaponArms(
+                player, basePose, vm, swingSrc, true, true, 0f, 0f, player.recommendedScale());
+
+        ValveBipedMapper.MappedSkeleton pRig = ValveBipedMapper.mapSkeleton(player.bones());
+        int rHand = pRig.indexOf(ValveBipedMapper.ValveBipedBone.R_HAND);
+        int lHand = pRig.indexOf(ValveBipedMapper.ValveBipedBone.L_HAND);
+        float rDist = idlePose.worldBoneMatrices()[rHand].getTranslation(new Vector3f())
+                .distance(swingPose.worldBoneMatrices()[rHand].getTranslation(new Vector3f()));
+        float lDist = idlePose.worldBoneMatrices()[lHand].getTranslation(new Vector3f())
+                .distance(swingPose.worldBoneMatrices()[lHand].getTranslation(new Vector3f()));
+        assertTrue(rDist > 0.05f, "c_battlebat swing1 must visibly move right hand in 3rd person: " + rDist);
+        assertTrue(lDist > 0.05f, "c_battlebat swing1 must visibly move left hand in 3rd person: " + lDist);
+
+        ModelPoseResult wpIdle = WeaponArmRetargeter.buildThirdPersonAnimatedWeaponPose(
+                vm, idleSrc, player, idlePose, true, 0f, 0f, 1.0f, player.recommendedScale());
+        ModelPoseResult wpSwing = WeaponArmRetargeter.buildThirdPersonAnimatedWeaponPose(
+                vm, swingSrc, player, swingPose, true, 0f, 0f, 1.0f, player.recommendedScale());
+        assertNotNull(wpIdle);
+        assertNotNull(wpSwing);
     }
 
     private static Path resolveOptionalAsset(String sysProp, String envVar) {

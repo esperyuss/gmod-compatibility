@@ -1,6 +1,7 @@
 package com.gmodmodels.client.render;
 
 import com.gmodmodels.source.model.SourceMaterial;
+import com.gmodmodels.source.model.SourceTextureData;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.Arrays;
@@ -59,8 +60,74 @@ public final class Blaze3DMeshUtil {
      */
     public static boolean shouldForceOpaqueAlpha(@Nullable SourceMaterial mat) {
         return mat == null
+                || mat.isEyeShader()
                 || (!mat.translucent() && !mat.additive() && !mat.alphaTest())
                 || mat.blendTintByBaseAlpha()
                 || mat.selfIllum();
+    }
+
+    /**
+     * Composites a Source {@code Eyes} shader's {@code $iris} texture over the representative sclera
+     * color of its {@code $basetexture} into a single clamped, opaque RGBA8888 texture suitable for
+     * single-texture pipelines (such as Blaze3D / Iris fallback).
+     *
+     * <p>Where {@code irisTexture} has alpha {@code 0} (e.g. transparent borders around a cartoon pupil),
+     * the sclera RGB shows through; where {@code irisTexture} is opaque (e.g. full-sclera + pupil
+     * textures), {@code irisTexture}'s RGB is preserved verbatim.
+     */
+    public static SourceTextureData compositeEyesTexture(
+            @Nullable SourceTextureData baseTexture,
+            SourceTextureData irisTexture
+    ) {
+        int scleraR = 255;
+        int scleraG = 255;
+        int scleraB = 255;
+        if (baseTexture != null
+                && baseTexture.width() > 0
+                && baseTexture.height() > 0
+                && baseTexture.rgbaBytes().length >= baseTexture.width() * baseTexture.height() * 4) {
+            byte[] baseRgba = baseTexture.rgbaBytes();
+            int bw = baseTexture.width();
+            int bh = baseTexture.height();
+            int stepX = Math.max(1, bw / 32);
+            int stepY = Math.max(1, bh / 32);
+            long sumR = 0L;
+            long sumG = 0L;
+            long sumB = 0L;
+            long samples = 0L;
+            for (int y = 0; y < bh; y += stepY) {
+                for (int x = 0; x < bw; x += stepX) {
+                    int idx = (y * bw + x) * 4;
+                    sumR += baseRgba[idx] & 0xFF;
+                    sumG += baseRgba[idx + 1] & 0xFF;
+                    sumB += baseRgba[idx + 2] & 0xFF;
+                    samples++;
+                }
+            }
+            if (samples > 0L) {
+                scleraR = (int) (sumR / samples);
+                scleraG = (int) (sumG / samples);
+                scleraB = (int) (sumB / samples);
+            }
+        }
+
+        int w = irisTexture.width();
+        int h = irisTexture.height();
+        byte[] src = irisTexture.rgbaBytes();
+        byte[] out = new byte[w * h * 4];
+        int pixels = Math.min(w * h, src.length / 4);
+        for (int i = 0; i < pixels; i++) {
+            int idx = i * 4;
+            int r = src[idx] & 0xFF;
+            int g = src[idx + 1] & 0xFF;
+            int b = src[idx + 2] & 0xFF;
+            int a = src[idx + 3] & 0xFF;
+            int invA = 255 - a;
+            out[idx] = (byte) ((scleraR * invA + r * a + 127) / 255);
+            out[idx + 1] = (byte) ((scleraG * invA + g * a + 127) / 255);
+            out[idx + 2] = (byte) ((scleraB * invA + b * a + 127) / 255);
+            out[idx + 3] = (byte) 0xFF;
+        }
+        return new SourceTextureData(irisTexture.name() + "#eyes_composite", w, h, out, true, true);
     }
 }

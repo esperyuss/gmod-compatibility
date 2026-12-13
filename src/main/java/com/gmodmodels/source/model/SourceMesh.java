@@ -1,5 +1,7 @@
 package com.gmodmodels.source.model;
 
+import org.jetbrains.annotations.Nullable;
+
 import java.util.List;
 
 /**
@@ -27,7 +29,8 @@ public record SourceMesh(
         int[] boneIds,
         float[] boneWeights,
         int[] indices,
-        List<SourceFlex> flexes
+        List<SourceFlex> flexes,
+        @Nullable SourceEyeballProjection eyeballProjection
 ) {
     private static final float[] EMPTY_FLOATS = new float[0];
     private static final int[] EMPTY_INTS = new int[0];
@@ -41,6 +44,20 @@ public record SourceMesh(
         boneWeights = boneWeights != null ? boneWeights : EMPTY_FLOATS;
         indices = indices != null ? indices : EMPTY_INTS;
         flexes = flexes != null ? List.copyOf(flexes) : List.of();
+    }
+
+    public SourceMesh(
+            int materialIndex,
+            float[] positions,
+            float[] normals,
+            float[] tangents,
+            float[] uvs,
+            int[] boneIds,
+            float[] boneWeights,
+            int[] indices,
+            List<SourceFlex> flexes
+    ) {
+        this(materialIndex, positions, normals, tangents, uvs, boneIds, boneWeights, indices, flexes, null);
     }
 
     public int vertexCount() {

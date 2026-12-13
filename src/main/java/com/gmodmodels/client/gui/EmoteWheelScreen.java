@@ -99,6 +99,9 @@ public class EmoteWheelScreen extends Screen {
     private int leftX, leftY, leftW, leftH;
     private int wheelCx, wheelCy, wheelOuterR, wheelInnerR;
     private int rightX, rightY, rightW, rightH;
+    private int chipsAreaX, chipsAreaY, chipsAreaW, chipsAreaH;
+    private int chipsScrollOffset;
+    private int chipsMaxScroll;
     private int listX, listY, listW, listH;
     private int footerY;
 
@@ -386,27 +389,51 @@ public class EmoteWheelScreen extends Screen {
             }
         }
 
+        int availW = Math.max(40, maxWidth - 5);
         int curX = startX;
         int curY = startY;
-        int maxRows = 3;
-        int row = 1;
 
         for (String key : orderedKeys) {
             Component label = categoryLabel(key);
-            int chipW = Math.min(maxWidth, this.font.width(label) + 10);
-            if (curX > startX && curX + chipW > startX + maxWidth) {
-                if (row >= maxRows) {
-                    break;
-                }
+            int chipW = Math.min(availW, this.font.width(label) + 10);
+            if (curX > startX && curX + chipW > startX + availW) {
                 curX = startX;
                 curY += CHIP_HEIGHT + CHIP_GAP;
-                row++;
             }
             categoryChips.add(new CategoryChip(key, label, curX, curY, chipW, CHIP_HEIGHT));
             curX += chipW + CHIP_GAP;
         }
 
-        return curY + CHIP_HEIGHT;
+        int totalContentH = (curY + CHIP_HEIGHT) - startY;
+        int maxViewportH = 3 * CHIP_HEIGHT + 2 * CHIP_GAP;
+        chipsAreaX = startX;
+        chipsAreaY = startY;
+        chipsAreaW = maxWidth;
+        chipsAreaH = Math.min(totalContentH, maxViewportH);
+        chipsMaxScroll = Math.max(0, totalContentH - chipsAreaH);
+        chipsScrollOffset = Mth.clamp(chipsScrollOffset, 0, chipsMaxScroll);
+        ensureSelectedChipVisible();
+
+        return chipsAreaY + chipsAreaH;
+    }
+
+    private void ensureSelectedChipVisible() {
+        if (chipsMaxScroll <= 0 || chipsAreaH <= 0) {
+            return;
+        }
+        for (CategoryChip chip : categoryChips) {
+            if (chip.categoryKey().equalsIgnoreCase(selectedCategory)) {
+                int relTop = chip.y() - chipsAreaY;
+                int relBottom = relTop + chip.h();
+                if (relTop < chipsScrollOffset) {
+                    chipsScrollOffset = relTop;
+                } else if (relBottom > chipsScrollOffset + chipsAreaH) {
+                    chipsScrollOffset = relBottom - chipsAreaH;
+                }
+                chipsScrollOffset = Mth.clamp(chipsScrollOffset, 0, chipsMaxScroll);
+                return;
+            }
+        }
     }
 
     private void rebuildFilteredList() {
@@ -642,15 +669,38 @@ public class EmoteWheelScreen extends Screen {
     }
 
     private void renderCategoryChips(GuiGraphics graphics, int mouseX, int mouseY) {
+        if (chipsAreaW <= 0 || chipsAreaH <= 0) {
+            return;
+        }
+        boolean mouseInViewport = mouseX >= chipsAreaX && mouseX <= chipsAreaX + chipsAreaW
+                && mouseY >= chipsAreaY && mouseY <= chipsAreaY + chipsAreaH;
+
+        graphics.enableScissor(chipsAreaX, chipsAreaY, chipsAreaX + chipsAreaW, chipsAreaY + chipsAreaH);
         for (CategoryChip chip : categoryChips) {
+            int drawY = chip.y() - chipsScrollOffset;
+            if (drawY + chip.h() < chipsAreaY || drawY > chipsAreaY + chipsAreaH) {
+                continue;
+            }
             boolean selected = chip.categoryKey().equalsIgnoreCase(selectedCategory);
-            boolean hovered = chip.contains(mouseX, mouseY);
+            boolean hovered = mouseInViewport && chip.contains(mouseX, mouseY + chipsScrollOffset);
             int fill = selected ? ACCENT_BLUE_DIM : (hovered ? 0xCC243447 : 0xCC18222F);
             int border = selected ? ACCENT_BLUE : BORDER_SUBTLE;
-            graphics.fill(chip.x(), chip.y(), chip.x() + chip.w(), chip.y() + chip.h(), fill);
-            drawBorder(graphics, chip.x(), chip.y(), chip.w(), chip.h(), border);
-            graphics.drawCenteredString(this.font, chip.label(), chip.x() + chip.w() / 2, chip.y() + 4,
+            graphics.fill(chip.x(), drawY, chip.x() + chip.w(), drawY + chip.h(), fill);
+            drawBorder(graphics, chip.x(), drawY, chip.w(), chip.h(), border);
+            String clippedLabel = this.font.plainSubstrByWidth(chip.label().getString(), Math.max(8, chip.w() - 6));
+            graphics.drawCenteredString(this.font, clippedLabel, chip.x() + chip.w() / 2, drawY + 4,
                     selected ? 0xFFFFFFFF : TEXT_PRIMARY);
+        }
+        graphics.disableScissor();
+
+        if (chipsMaxScroll > 0) {
+            int barX = chipsAreaX + chipsAreaW - 3;
+            int barW = 2;
+            graphics.fill(barX, chipsAreaY, barX + barW, chipsAreaY + chipsAreaH, 0x661E2936);
+            int totalH = chipsAreaH + chipsMaxScroll;
+            int thumbH = Math.max(10, Math.round(chipsAreaH * (chipsAreaH / (float) totalH)));
+            int thumbY = chipsAreaY + Math.round((chipsAreaH - thumbH) * (chipsScrollOffset / (float) chipsMaxScroll));
+            graphics.fill(barX, thumbY, barX + barW, thumbY + thumbH, ACCENT_BLUE);
         }
     }
 
@@ -834,15 +884,19 @@ public class EmoteWheelScreen extends Screen {
         }
 
         // 2. Check category filter chips
-        for (CategoryChip chip : categoryChips) {
-            if (chip.contains(mouseX, mouseY)) {
-                if (!selectedCategory.equalsIgnoreCase(chip.categoryKey())) {
-                    selectedCategory = chip.categoryKey();
-                    EmotePreferencesStore.getInstance().setLastCategory(selectedCategory);
-                    listScrollOffset = 0;
-                    rebuildFilteredList();
+        if (mouseX >= chipsAreaX && mouseX <= chipsAreaX + chipsAreaW
+                && mouseY >= chipsAreaY && mouseY <= chipsAreaY + chipsAreaH) {
+            double virtualMouseY = mouseY + chipsScrollOffset;
+            for (CategoryChip chip : categoryChips) {
+                if (chip.contains(mouseX, virtualMouseY)) {
+                    if (!selectedCategory.equalsIgnoreCase(chip.categoryKey())) {
+                        selectedCategory = chip.categoryKey();
+                        EmotePreferencesStore.getInstance().setLastCategory(selectedCategory);
+                        listScrollOffset = 0;
+                        rebuildFilteredList();
+                    }
+                    return true;
                 }
-                return true;
             }
         }
 
@@ -897,6 +951,16 @@ public class EmoteWheelScreen extends Screen {
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+        if (chipsMaxScroll > 0
+                && mouseX >= chipsAreaX && mouseX <= chipsAreaX + chipsAreaW
+                && mouseY >= chipsAreaY && mouseY <= chipsAreaY + chipsAreaH) {
+            chipsScrollOffset = Mth.clamp(
+                    chipsScrollOffset - (int) (scrollY * (CHIP_HEIGHT + CHIP_GAP)),
+                    0,
+                    chipsMaxScroll
+            );
+            return true;
+        }
         if (mouseX >= rightX && mouseX <= rightX + rightW
                 && mouseY >= rightY && mouseY <= rightY + rightH) {
             int maxScroll = computeListMaxScroll();

@@ -82,7 +82,7 @@ public final class GModVanillaArmPose {
         boolean otherHandEmpty = player.getItemInHand(otherHand).isEmpty();
 
         try {
-            if (otherHandEmpty && WeaponArmRetargeter.hasRetargetableArms(weaponModel)) {
+            if (otherHandEmpty && (cfg.isRanged() || WeaponArmRetargeter.hasThirdPersonArmMotion(weaponModel))) {
                 return TWO_HANDED_ENUM_PARAMS.getValue();
             }
             return ONE_HANDED_ENUM_PARAMS.getValue();
@@ -153,7 +153,8 @@ public final class GModVanillaArmPose {
                 framePose.sourcePose(),
                 rightArm,
                 allowOffArm,
-                headPitchDeg
+                headPitchDeg,
+                cfg.isRanged()
         );
 
         // Zero vanilla swing attackTime so vanilla punch animation does not fight weapon swings

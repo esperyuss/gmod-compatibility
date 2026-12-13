@@ -35,15 +35,17 @@ public final class WeaponAnimPlaybackState {
 
     /**
      * Unrotated, unscaled Source-space bone pose snapshot paired with the sampled bone-local
-     * transforms and active sequence metadata, used for third-person arm retargeting and
-     * animated weapon attachment.
+     * transforms, active sequence metadata, and normalized clip progress {@code [0, 1]}, used for
+     * third-person arm retargeting and animated weapon attachment.
      */
     public record SourcePose(
             Matrix4f[] sourceBoneMatrices,
             Vector3f[] localPositions,
             Quaternionf[] localRotations,
             @Nullable String sequenceName,
-            WeaponAnimSlot slot
+            WeaponAnimSlot slot,
+            float normalizedTime,
+            boolean oneShotActive
     ) {
         private static final Matrix4f[] EMPTY_MATRICES = new Matrix4f[0];
         private static final Vector3f[] EMPTY_VECTORS = new Vector3f[0];
@@ -54,6 +56,17 @@ public final class WeaponAnimPlaybackState {
             localPositions = localPositions != null ? localPositions : EMPTY_VECTORS;
             localRotations = localRotations != null ? localRotations : EMPTY_QUATS;
             slot = slot != null ? slot : WeaponAnimSlot.IDLE;
+            normalizedTime = Float.isFinite(normalizedTime) ? Math.max(0.0f, Math.min(1.0f, normalizedTime)) : 0.0f;
+        }
+
+        public SourcePose(
+                Matrix4f[] sourceBoneMatrices,
+                Vector3f[] localPositions,
+                Quaternionf[] localRotations,
+                @Nullable String sequenceName,
+                WeaponAnimSlot slot
+        ) {
+            this(sourceBoneMatrices, localPositions, localRotations, sequenceName, slot, 0.0f, false);
         }
     }
 
@@ -479,7 +492,7 @@ public final class WeaponAnimPlaybackState {
     public SourcePose evaluateSourcePose(@Nullable LoadedSourceModel model) {
         String activeSeqName = currentSequence.isEmpty() ? null : currentSequence;
         if (model == null || model.bones().isEmpty()) {
-            return new SourcePose(new Matrix4f[0], new Vector3f[0], new Quaternionf[0], activeSeqName, currentSlot);
+            return new SourcePose(new Matrix4f[0], new Vector3f[0], new Quaternionf[0], activeSeqName, currentSlot, 0.0f, false);
         }
         if (!model.modelId().equals(boundModelId)) {
             bind(model, lastMetadata);
@@ -491,8 +504,14 @@ public final class WeaponAnimPlaybackState {
         sampleBlendedLocalPose(model, localPos, localRot);
         sanitizeLocalPose(model, localPos, localRot);
 
+        SourceSequence activeSeq = model.findSequence(currentSequence);
+        float dur = activeSeq != null ? activeSeq.durationSeconds() : 0.0f;
+        float normTime = (Float.isFinite(dur) && dur > 1.0e-5f)
+                ? Math.max(0.0f, Math.min(1.0f, sequenceTimeSec / dur))
+                : 0.0f;
+
         Matrix4f[] sourceBones = solveWorldOnly(model, new Matrix4f(), localPos, localRot);
-        return new SourcePose(sourceBones, localPos, localRot, activeSeqName, currentSlot);
+        return new SourcePose(sourceBones, localPos, localRot, activeSeqName, currentSlot, normTime, oneShotActive);
     }
 
     private void sampleBlendedLocalPose(

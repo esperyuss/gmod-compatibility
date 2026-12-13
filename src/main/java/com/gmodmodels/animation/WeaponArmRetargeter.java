@@ -1,12 +1,17 @@
 package com.gmodmodels.animation;
 
+import com.gmodmodels.animation.FirstPersonWeaponArms.WeaponArmChainSpec;
+import com.gmodmodels.animation.FirstPersonWeaponArms.WeaponArmRig;
 import com.gmodmodels.animation.ValveBipedMapper.MappedSkeleton;
 import com.gmodmodels.animation.ValveBipedMapper.ValveBipedBone;
 import com.gmodmodels.api.ModelPoseResult;
 import com.gmodmodels.api.WeaponAnimSlot;
+import com.gmodmodels.common.weapon.WeaponAnimationMap;
 import com.gmodmodels.source.model.LoadedSourceModel;
 import com.gmodmodels.source.model.SourceBone;
+import com.gmodmodels.source.model.SourceMaterial;
 import com.gmodmodels.source.model.SourceMesh;
+import com.gmodmodels.source.model.SourceSequence;
 import org.jetbrains.annotations.Nullable;
 import org.joml.Matrix3f;
 import org.joml.Matrix4f;
@@ -14,10 +19,12 @@ import org.joml.Quaternionf;
 import org.joml.Vector3f;
 
 import java.util.BitSet;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.WeakHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -42,6 +49,25 @@ public final class WeaponArmRetargeter {
     private static final float AIM_PITCH_CLAMP_DEG = 60.0f;
     private static final float AIM_PITCH_WEIGHT = 0.85f;
     private static final float BAKED_ARM_WEIGHT_THRESHOLD = 0.01f;
+    private static final float LEAF_PROXY_OFFSET_SQ_MAX = 0.25f;
+    private static final float MAX_RANGED_RECOIL_DEG = 12.0f;
+    private static final float MAX_ANON_ARM_DELTA_RAD = (float) Math.toRadians(85.0);
+    private static final float MAX_ANON_HAND_DELTA_RAD = (float) Math.toRadians(65.0);
+    private static final float MAX_PRIMARY_ATTACK_HAND_DELTA_RAD = (float) Math.toRadians(40.0);
+    private static final float TIER1_SMALL_FOREARM_DELTA_RAD = (float) Math.toRadians(8.0);
+
+    /**
+     * Canonical Source Viewmodel -> Minecraft Character Space ({@code +X Left, +Y Up, +Z Forward}),
+     * matching {@link WeaponAnimPlaybackState#computeViewmodelBasis(float)} rotated 180° around Y:
+     * {@code +X_src -> +Z_char} forward, {@code +Y_src -> +X_char} left, {@code +Z_src -> +Y_char} up.
+     */
+    private static final Quaternionf Q_SRC_VM_TO_CHAR = new Quaternionf()
+            .rotateY(-HALF_PI)
+            .rotateX(-HALF_PI)
+            .normalize();
+
+    private static final Map<LoadedSourceModel, AnonymousRigRef> ANON_RIG_CACHE =
+            Collections.synchronizedMap(new WeakHashMap<>());
 
     private static final Pattern VALVE_FINGER_PATTERN = Pattern.compile("finger([0-4])([12])?(?:$|[^0-9])");
 
@@ -81,9 +107,45 @@ public final class WeaponArmRetargeter {
     private record ProceduralArmDirections(
             Vector3f upperDir,
             Vector3f forearmDir,
+            Vector3f handFwd,
+            Vector3f handUp,
             @Nullable Vector3f offUpperDir,
-            @Nullable Vector3f offForearmDir
+            @Nullable Vector3f offForearmDir,
+            @Nullable Vector3f offHandFwd,
+            @Nullable Vector3f offHandUp
     ) {
+        ProceduralArmDirections(
+                Vector3f upperDir,
+                Vector3f forearmDir,
+                @Nullable Vector3f offUpperDir,
+                @Nullable Vector3f offForearmDir
+        ) {
+            this(
+                    upperDir,
+                    forearmDir,
+                    new Vector3f(forearmDir),
+                    new Vector3f(0.0f, 1.0f, 0.0f),
+                    offUpperDir,
+                    offForearmDir,
+                    offForearmDir != null ? new Vector3f(offForearmDir) : null,
+                    offForearmDir != null ? new Vector3f(0.0f, 1.0f, 0.0f) : null
+            );
+        }
+    }
+
+    private record ArmDirs(
+            Vector3f upperDir,
+            Vector3f forearmDir,
+            Vector3f handDir
+    ) {
+    }
+
+    private record AnonymousRigRef(
+            WeaponArmRig rig,
+            @Nullable ArmDirs rightIdle,
+            @Nullable ArmDirs leftIdle
+    ) {
+        static final AnonymousRigRef EMPTY = new AnonymousRigRef(WeaponArmRig.EMPTY, null, null);
     }
 
     private WeaponArmRetargeter() {
@@ -99,8 +161,22 @@ public final class WeaponArmRetargeter {
         }
         List<SourceBone> bones = weaponModel.bones();
         MappedSkeleton rig = ValveBipedMapper.mapSkeleton(bones);
-        return resolveArmChain(bones, rig, true).isValid()
-                || resolveArmChain(bones, rig, false).isValid();
+        return resolveArmChain(bones, rig, true, true).isValid()
+                || resolveArmChain(bones, rig, false, true).isValid();
+    }
+
+    /**
+     * Returns {@code true} if {@code weaponModel} can drive third-person arm motion either via
+     * named ValveBiped/Mixamo chains or via an extracted anonymous {@code v_*} arm rig.
+     */
+    public static boolean hasThirdPersonArmMotion(@Nullable LoadedSourceModel weaponModel) {
+        if (hasRetargetableArms(weaponModel)) {
+            return true;
+        }
+        if (weaponModel == null || weaponModel.bones().isEmpty()) {
+            return false;
+        }
+        return FirstPersonWeaponArms.extractWeaponArmRig(weaponModel, 0, Map.of(), null).hasAnyArm();
     }
 
     /**
@@ -120,7 +196,12 @@ public final class WeaponArmRetargeter {
         }
 
         List<SourceMesh> activeMeshes = weaponModel.collectActiveMeshes(Map.of());
+        List<SourceMaterial> materials = weaponModel.materials();
         for (SourceMesh mesh : activeMeshes) {
+            int matIdx = weaponModel.resolveMaterialIndex(0, mesh.materialIndex());
+            if (matIdx >= 0 && matIdx < materials.size() && materials.get(matIdx).isInvisible()) {
+                continue;
+            }
             int vertCount = mesh.vertexCount();
             int[] boneIds = mesh.boneIds();
             float[] weights = mesh.boneWeights();
@@ -163,6 +244,43 @@ public final class WeaponArmRetargeter {
             float headPitchDeg,
             float playerTotalScale
     ) {
+        return applyThirdPersonWeaponArms(
+                playerModel,
+                basePlayerPose,
+                weaponModel,
+                weaponSourcePose,
+                rightHand,
+                allowOffArm,
+                headYawDeg,
+                headPitchDeg,
+                playerTotalScale,
+                0.0f,
+                false
+        );
+    }
+
+    /**
+     * Retargets third-person weapon arm animations (from {@code c_arms}, discovered anonymous
+     * {@code v_*} viewmodel arm rigs, or ranged/melee procedural slot fallbacks) onto a Source
+     * playermodel's evaluated {@code basePlayerPose} without mutating the input pose.
+     *
+     * <p>Honors {@code playerYawOffsetDeg} so bind poses match rotated playermodels, applies
+     * two-axis orthonormal frame alignment on hands/forearms for upright weapon orientation, and
+     * adds smooth ranged recoil kick during {@code PRIMARY_ATTACK} / {@code CROUCH_ATTACK}.
+     */
+    public static ModelPoseResult applyThirdPersonWeaponArms(
+            @Nullable LoadedSourceModel playerModel,
+            @Nullable ModelPoseResult basePlayerPose,
+            @Nullable LoadedSourceModel weaponModel,
+            @Nullable WeaponAnimPlaybackState.SourcePose weaponSourcePose,
+            boolean rightHand,
+            boolean allowOffArm,
+            float headYawDeg,
+            float headPitchDeg,
+            float playerTotalScale,
+            float playerYawOffsetDeg,
+            boolean rangedWeapon
+    ) {
         if (playerModel == null || basePlayerPose == null
                 || playerModel.bones().isEmpty()
                 || basePlayerPose.worldBoneMatrices().length == 0) {
@@ -177,30 +295,35 @@ public final class WeaponArmRetargeter {
         }
 
         MappedSkeleton pRig = ValveBipedMapper.mapSkeleton(pBones);
-        ArmChain pPrimary = resolveArmChain(pBones, pRig, rightHand);
-        ArmChain pSecondary = allowOffArm ? resolveArmChain(pBones, pRig, !rightHand) : emptyChain();
+        ArmChain pPrimary = resolveArmChain(pBones, pRig, rightHand, false);
+        ArmChain pSecondary = allowOffArm ? resolveArmChain(pBones, pRig, !rightHand, false) : emptyChain();
         if (!pPrimary.isValid() && !pSecondary.isValid()) {
             return basePlayerPose;
         }
 
         // Compute player bind pose in MC Character Space (+X Left, +Y Up, +Z Forward) at unit scale
+        float safeYawOff = Float.isFinite(playerYawOffsetDeg) ? playerYawOffsetDeg : 0.0f;
         Quaternionf pRootRot = new Quaternionf()
-                .rotateY((float) Math.toRadians(playerModel.rootYawOffsetDeg()))
+                .rotateY((float) Math.toRadians(playerModel.rootYawOffsetDeg() - safeYawOff))
                 .rotateX(-HALF_PI);
         Vector3f[] pBindPosChar = new Vector3f[pCount];
         Quaternionf[] pBindRotChar = new Quaternionf[pCount];
         solveBindPoseChar(pBones, pRootRot, pBindPosChar, pBindRotChar);
 
         Quaternionf qAim = computeAimOverlay(headYawDeg, headPitchDeg);
+        WeaponAnimSlot slot = weaponSourcePose != null && weaponSourcePose.slot() != null
+                ? weaponSourcePose.slot()
+                : WeaponAnimSlot.IDLE;
+        float normTime = weaponSourcePose != null ? weaponSourcePose.normalizedTime() : 0.0f;
         Quaternionf[] targetWorldRot = new Quaternionf[pCount];
 
-        boolean hasSourcePose = weaponModel != null
+        boolean hasNamedSourcePose = weaponModel != null
                 && weaponSourcePose != null
                 && !weaponModel.bones().isEmpty()
                 && weaponSourcePose.sourceBoneMatrices().length >= weaponModel.bones().size()
                 && hasRetargetableArms(weaponModel);
 
-        if (hasSourcePose) {
+        if (hasNamedSourcePose) {
             List<SourceBone> wBones = weaponModel.bones();
             int wCount = wBones.size();
             MappedSkeleton wRig = ValveBipedMapper.mapSkeleton(wBones);
@@ -222,13 +345,24 @@ public final class WeaponArmRetargeter {
                 wAnimRotChar[i] = new Quaternionf(qVmAnimToChar).mul(animSrcRot).normalize();
             }
 
-            ArmChain wRight = resolveArmChain(wBones, wRig, true);
-            ArmChain wLeft = resolveArmChain(wBones, wRig, false);
+            ArmChain wRight = resolveArmChain(wBones, wRig, true, true);
+            ArmChain wLeft = resolveArmChain(wBones, wRig, false, true);
 
             // Weapon's primary authored arm is normally right; fall back to left if weapon only defines left arm
             boolean sourcePrimaryIsRight = wRight.isValid();
             ArmChain wPrimary = sourcePrimaryIsRight ? wRight : wLeft;
             ArmChain wSecondary = sourcePrimaryIsRight ? wLeft : wRight;
+
+            Quaternionf effectiveAim = qAim;
+            if (rangedWeapon && (slot == WeaponAnimSlot.PRIMARY_ATTACK || slot == WeaponAnimSlot.CROUCH_ATTACK)) {
+                Quaternionf fDelta = computeSourceDelta(
+                        wBindRotChar[wPrimary.forearm()], wAnimRotChar[wPrimary.forearm()], false
+                );
+                if (quaternionAngleRad(fDelta) < TIER1_SMALL_FOREARM_DELTA_RAD) {
+                    Quaternionf qSubtleRecoil = computeRangedRecoilOverlay(true, slot, normTime, 0.5f);
+                    effectiveAim = new Quaternionf(qAim).mul(qSubtleRecoil).normalize();
+                }
+            }
 
             if (pPrimary.isValid() && wPrimary.isValid()) {
                 boolean mirrorPrimary = (sourcePrimaryIsRight != rightHand);
@@ -236,7 +370,7 @@ public final class WeaponArmRetargeter {
                         pPrimary, wPrimary,
                         pBindPosChar, pBindRotChar,
                         wBindPosChar, wBindRotChar, wAnimRotChar,
-                        qAim, mirrorPrimary, targetWorldRot
+                        effectiveAim, mirrorPrimary, targetWorldRot
                 );
             }
             if (allowOffArm && pSecondary.isValid() && wSecondary.isValid()) {
@@ -245,29 +379,61 @@ public final class WeaponArmRetargeter {
                         pSecondary, wSecondary,
                         pBindPosChar, pBindRotChar,
                         wBindPosChar, wBindRotChar, wAnimRotChar,
-                        qAim, mirrorSecondary, targetWorldRot
+                        effectiveAim, mirrorSecondary, targetWorldRot
                 );
             }
         } else {
-            // Procedural 3rd-person weapon arm poses driven by WeaponAnimSlot for weapons lacking c_arms
-            WeaponAnimSlot slot = weaponSourcePose != null && weaponSourcePose.slot() != null
-                    ? weaponSourcePose.slot()
-                    : WeaponAnimSlot.IDLE;
-            ProceduralArmDirections dirs = proceduralDirectionsForSlot(slot);
+            AnonymousRigRef anonRef = (weaponModel != null
+                    && weaponSourcePose != null
+                    && !weaponModel.bones().isEmpty()
+                    && weaponSourcePose.sourceBoneMatrices().length >= weaponModel.bones().size())
+                    ? getAnonymousRigRef(weaponModel)
+                    : AnonymousRigRef.EMPTY;
 
-            if (pPrimary.isValid()) {
-                applyProceduralArmChain(
-                        pPrimary, pBindPosChar, pBindRotChar,
-                        dirs.upperDir(), dirs.forearmDir(),
-                        qAim, !rightHand, targetWorldRot
+            Quaternionf qRecoil = computeRangedRecoilOverlay(rangedWeapon, slot, normTime, 1.0f);
+            Quaternionf qAimAndRecoil = new Quaternionf(qAim).mul(qRecoil).normalize();
+
+            if (anonRef.rig().hasAnyArm()) {
+                applyAnonymousWeaponArmPose(
+                        pBones,
+                        pPrimary,
+                        pSecondary,
+                        pBindPosChar,
+                        pBindRotChar,
+                        anonRef,
+                        weaponSourcePose.sourceBoneMatrices(),
+                        rightHand,
+                        allowOffArm,
+                        rangedWeapon,
+                        slot,
+                        normTime,
+                        qAimAndRecoil,
+                        targetWorldRot
                 );
-            }
-            if (allowOffArm && pSecondary.isValid() && dirs.offUpperDir() != null && dirs.offForearmDir() != null) {
-                applyProceduralArmChain(
-                        pSecondary, pBindPosChar, pBindRotChar,
-                        dirs.offUpperDir(), dirs.offForearmDir(),
-                        qAim, !rightHand, targetWorldRot
-                );
+            } else {
+                // Procedural 3rd-person weapon arm poses driven by WeaponAnimSlot (ranged vs melee)
+                ProceduralArmDirections dirs = rangedWeapon
+                        ? proceduralRangedDirectionsForSlot(slot, normTime)
+                        : proceduralDirectionsForSlot(slot);
+
+                if (pPrimary.isValid()) {
+                    applyProceduralArmChain(
+                            pBones, pPrimary, rightHand,
+                            pBindPosChar, pBindRotChar,
+                            dirs.upperDir(), dirs.forearmDir(), dirs.handFwd(), dirs.handUp(),
+                            qAimAndRecoil, !rightHand, targetWorldRot
+                    );
+                }
+                if (allowOffArm && pSecondary.isValid() && dirs.offUpperDir() != null && dirs.offForearmDir() != null) {
+                    applyProceduralArmChain(
+                            pBones, pSecondary, !rightHand,
+                            pBindPosChar, pBindRotChar,
+                            dirs.offUpperDir(), dirs.offForearmDir(),
+                            dirs.offHandFwd() != null ? dirs.offHandFwd() : dirs.offForearmDir(),
+                            dirs.offHandUp() != null ? dirs.offHandUp() : new Vector3f(0.0f, 1.0f, 0.0f),
+                            qAimAndRecoil, !rightHand, targetWorldRot
+                    );
+                }
             }
         }
 
@@ -441,16 +607,44 @@ public final class WeaponArmRetargeter {
             boolean allowOffArm,
             float headPitchDeg
     ) {
+        return computeVanillaArmsPose(
+                weaponModel,
+                weaponSourcePose,
+                rightHand,
+                allowOffArm,
+                headPitchDeg,
+                false
+        );
+    }
+
+    /**
+     * Computes Minecraft {@code HumanoidModel} arm Euler angles ({@code xRot, yRot, zRot} in ZYX order)
+     * for vanilla Steve/Alex players holding a GMod weapon (supporting named {@code c_arms},
+     * discovered anonymous {@code v_*} arm rigs, and ranged/melee procedural stances with recoil).
+     */
+    public static VanillaArmsPose computeVanillaArmsPose(
+            @Nullable LoadedSourceModel weaponModel,
+            @Nullable WeaponAnimPlaybackState.SourcePose weaponSourcePose,
+            boolean rightHand,
+            boolean allowOffArm,
+            float headPitchDeg,
+            boolean rangedWeapon
+    ) {
         float pitchRad = computeClampedAimPitchRad(headPitchDeg);
         Quaternionf qPitch = new Quaternionf().rotateX(pitchRad);
 
-        boolean hasSourcePose = weaponModel != null
+        WeaponAnimSlot slot = weaponSourcePose != null && weaponSourcePose.slot() != null
+                ? weaponSourcePose.slot()
+                : WeaponAnimSlot.IDLE;
+        float normTime = weaponSourcePose != null ? weaponSourcePose.normalizedTime() : 0.0f;
+
+        boolean hasNamedSourcePose = weaponModel != null
                 && weaponSourcePose != null
                 && !weaponModel.bones().isEmpty()
                 && weaponSourcePose.sourceBoneMatrices().length >= weaponModel.bones().size()
                 && hasRetargetableArms(weaponModel);
 
-        if (hasSourcePose) {
+        if (hasNamedSourcePose) {
             List<SourceBone> wBones = weaponModel.bones();
             Matrix4f[] sourceBones = weaponSourcePose.sourceBoneMatrices();
             MappedSkeleton wRig = ValveBipedMapper.mapSkeleton(wBones);
@@ -459,25 +653,60 @@ public final class WeaponArmRetargeter {
             Quaternionf qVmBindToChar = deriveVmBindToChar(wRig, wBindSrc);
             Quaternionf qVmAnimToChar = deriveVmAnimToChar(wRig, wBindSrc, sourceBones, qVmBindToChar);
 
-            ArmChain wRight = resolveArmChain(wBones, wRig, true);
-            ArmChain wLeft = resolveArmChain(wBones, wRig, false);
+            ArmChain wRight = resolveArmChain(wBones, wRig, true, true);
+            ArmChain wLeft = resolveArmChain(wBones, wRig, false, true);
             boolean sourcePrimaryIsRight = wRight.isValid();
             ArmChain wPrimary = sourcePrimaryIsRight ? wRight : wLeft;
             ArmChain wSecondary = sourcePrimaryIsRight ? wLeft : wRight;
             boolean mirror = (sourcePrimaryIsRight != rightHand);
 
-            VanillaArmAngles primary = computeVanillaArmFromChain(wPrimary, sourceBones, qVmAnimToChar, qPitch, mirror);
+            Quaternionf qEffPitch = qPitch;
+            if (rangedWeapon && (slot == WeaponAnimSlot.PRIMARY_ATTACK || slot == WeaponAnimSlot.CROUCH_ATTACK)) {
+                Quaternionf qBindFore = new Quaternionf(qVmBindToChar)
+                        .mul(extractUnitRotation(wBindSrc[wPrimary.forearm()])).normalize();
+                Quaternionf qAnimFore = new Quaternionf(qVmAnimToChar)
+                        .mul(extractUnitRotation(sourceBones[wPrimary.forearm()])).normalize();
+                Quaternionf fDelta = computeSourceDelta(qBindFore, qAnimFore, false);
+                if (quaternionAngleRad(fDelta) < TIER1_SMALL_FOREARM_DELTA_RAD) {
+                    Quaternionf qSubtleRecoil = computeRangedRecoilOverlay(true, slot, normTime, 0.5f);
+                    qEffPitch = new Quaternionf(qPitch).mul(qSubtleRecoil).normalize();
+                }
+            }
+
+            VanillaArmAngles primary = computeVanillaArmFromChain(wPrimary, sourceBones, qVmAnimToChar, qEffPitch, mirror);
             VanillaArmAngles secondary = (allowOffArm && wSecondary.isValid())
-                    ? computeVanillaArmFromChain(wSecondary, sourceBones, qVmAnimToChar, qPitch, mirror)
+                    ? computeVanillaArmFromChain(wSecondary, sourceBones, qVmAnimToChar, qEffPitch, mirror)
                     : VanillaArmAngles.INVALID;
             return new VanillaArmsPose(primary, secondary);
         }
 
-        // Procedural fallback for weapons without c_arms bones
-        WeaponAnimSlot slot = weaponSourcePose != null && weaponSourcePose.slot() != null
-                ? weaponSourcePose.slot()
-                : WeaponAnimSlot.IDLE;
-        ProceduralArmDirections dirs = proceduralDirectionsForSlot(slot);
+        AnonymousRigRef anonRef = (weaponModel != null
+                && weaponSourcePose != null
+                && !weaponModel.bones().isEmpty()
+                && weaponSourcePose.sourceBoneMatrices().length >= weaponModel.bones().size())
+                ? getAnonymousRigRef(weaponModel)
+                : AnonymousRigRef.EMPTY;
+
+        Quaternionf qRecoil = computeRangedRecoilOverlay(rangedWeapon, slot, normTime, 1.0f);
+        Quaternionf qPitchAndRecoil = new Quaternionf(qPitch).mul(qRecoil).normalize();
+
+        if (anonRef.rig().hasAnyArm()) {
+            return computeVanillaAnonymousArmsPose(
+                    anonRef,
+                    weaponSourcePose.sourceBoneMatrices(),
+                    rightHand,
+                    allowOffArm,
+                    rangedWeapon,
+                    slot,
+                    normTime,
+                    qPitchAndRecoil
+            );
+        }
+
+        // Procedural fallback for weapons without c_arms or discovered arm chains
+        ProceduralArmDirections dirs = rangedWeapon
+                ? proceduralRangedDirectionsForSlot(slot, normTime)
+                : proceduralDirectionsForSlot(slot);
 
         // Combine upper + forearm procedural directions into an effective Shoulder->Hand chord
         Vector3f primaryChord = new Vector3f(dirs.upperDir()).normalize()
@@ -490,7 +719,7 @@ public final class WeaponArmRetargeter {
         if (!rightHand) {
             mirrorXInPlace(primaryChord);
         }
-        qPitch.transform(primaryChord);
+        qPitchAndRecoil.transform(primaryChord);
         VanillaArmAngles primary = directionCharToVanillaAngles(primaryChord);
 
         VanillaArmAngles secondary = VanillaArmAngles.INVALID;
@@ -502,7 +731,7 @@ public final class WeaponArmRetargeter {
                 if (!rightHand) {
                     mirrorXInPlace(offChord);
                 }
-                qPitch.transform(offChord);
+                qPitchAndRecoil.transform(offChord);
                 secondary = directionCharToVanillaAngles(offChord);
             }
         }
@@ -612,53 +841,568 @@ public final class WeaponArmRetargeter {
     }
 
     private static void applyProceduralArmChain(
+            List<SourceBone> pBones,
             ArmChain target,
+            boolean targetIsRightArmBone,
             Vector3f[] pBindPosChar,
             Quaternionf[] pBindRotChar,
             Vector3f desiredUpperDirRight,
             Vector3f desiredForearmDirRight,
-            Quaternionf qAim,
+            Vector3f desiredHandFwdRight,
+            Vector3f desiredHandUpRight,
+            Quaternionf qAimAndRecoil,
             boolean mirror,
             Quaternionf[] outTargetWorldRot
     ) {
         Vector3f targetUpperDir = new Vector3f(desiredUpperDirRight);
         Vector3f targetForearmDir = new Vector3f(desiredForearmDirRight);
+        Vector3f targetHandFwd = new Vector3f(desiredHandFwdRight);
+        Vector3f targetHandUp = new Vector3f(desiredHandUpRight);
         if (mirror) {
             mirrorXInPlace(targetUpperDir);
             mirrorXInPlace(targetForearmDir);
+            mirrorXInPlace(targetHandFwd);
+            mirrorXInPlace(targetHandUp);
         }
-        targetUpperDir.normalize();
-        targetForearmDir.normalize();
+        applyDirectionalArmChain(
+                pBones,
+                target,
+                targetIsRightArmBone,
+                pBindPosChar,
+                pBindRotChar,
+                targetUpperDir,
+                targetForearmDir,
+                targetHandFwd,
+                targetHandUp,
+                qAimAndRecoil,
+                outTargetWorldRot
+        );
+    }
+
+    private static void applyDirectionalArmChain(
+            List<SourceBone> pBones,
+            ArmChain target,
+            boolean targetIsRightArmBone,
+            Vector3f[] pBindPosChar,
+            Quaternionf[] pBindRotChar,
+            Vector3f targetUpperDir,
+            Vector3f targetForearmDir,
+            Vector3f targetHandFwd,
+            Vector3f targetHandUp,
+            Quaternionf qAimAndRecoil,
+            Quaternionf[] outTargetWorldRot
+    ) {
+        Vector3f safeUpper = new Vector3f(targetUpperDir);
+        if (safeUpper.lengthSquared() < 1.0e-6f) {
+            safeUpper.set(0.0f, -0.5f, 0.86f);
+        }
+        safeUpper.normalize();
+
+        Vector3f safeForearm = new Vector3f(targetForearmDir);
+        if (safeForearm.lengthSquared() < 1.0e-6f) {
+            safeForearm.set(safeUpper);
+        }
+        safeForearm.normalize();
+
+        Vector3f safeHandFwd = new Vector3f(targetHandFwd);
+        if (safeHandFwd.lengthSquared() < 1.0e-6f) {
+            safeHandFwd.set(safeForearm);
+        }
+        safeHandFwd.normalize();
+
+        Vector3f safeHandUp = orthogonalize(targetHandUp, safeHandFwd);
 
         Vector3f dTUpper = safeDirection(pBindPosChar[target.upperArm()], pBindPosChar[target.forearm()]);
         Vector3f dTForearm = safeDirection(pBindPosChar[target.forearm()], pBindPosChar[target.hand()]);
+        Vector3f[] bindHandFrame = computePlayerBindHandFrame(
+                pBones, target, targetIsRightArmBone, pBindPosChar, pBindRotChar,
+                dTForearm != null ? dTForearm : new Vector3f(targetIsRightArmBone ? -1.0f : 1.0f, 0.0f, 0.0f)
+        );
+        Vector3f bFwd = bindHandFrame[0];
+        Vector3f bUp = bindHandFrame[1];
 
-        Quaternionf qUpperAlign = dTUpper != null ? safeRotationTo(dTUpper, targetUpperDir) : new Quaternionf();
-        Quaternionf qForearmAlign = dTForearm != null ? safeRotationTo(dTForearm, targetForearmDir) : new Quaternionf(qUpperAlign);
+        Quaternionf qHandAlign = alignOrthonormalFrame(bFwd, bUp, safeHandFwd, safeHandUp);
+        Quaternionf qForearmAlign = dTForearm != null
+                ? alignOrthonormalFrame(
+                        dTForearm,
+                        orthogonalize(bUp, dTForearm),
+                        safeForearm,
+                        orthogonalize(safeHandUp, safeForearm)
+                )
+                : new Quaternionf(qHandAlign);
+        Quaternionf qUpperAlign;
+        if (dTUpper != null) {
+            Vector3f alignedUpper = qForearmAlign.transform(new Vector3f(dTUpper));
+            qUpperAlign = new Quaternionf(safeRotationTo(alignedUpper, safeUpper))
+                    .mul(qForearmAlign)
+                    .normalize();
+        } else {
+            qUpperAlign = new Quaternionf(qForearmAlign);
+        }
 
         if (target.clavicle() >= 0) {
             Quaternionf clavDelta = dampAndClamp(qUpperAlign, 0.25f, MAX_CLAVICLE_ANGLE_RAD);
-            Quaternionf aimClav = dampAndClamp(qAim, CLAVICLE_AIM_DAMPING, MAX_CLAVICLE_ANGLE_RAD);
+            Quaternionf aimClav = dampAndClamp(qAimAndRecoil, CLAVICLE_AIM_DAMPING, MAX_CLAVICLE_ANGLE_RAD);
             outTargetWorldRot[target.clavicle()] = new Quaternionf(aimClav)
                     .mul(clavDelta)
                     .mul(pBindRotChar[target.clavicle()])
                     .normalize();
         }
 
-        outTargetWorldRot[target.upperArm()] = new Quaternionf(qAim)
+        outTargetWorldRot[target.upperArm()] = new Quaternionf(qAimAndRecoil)
                 .mul(qUpperAlign)
                 .mul(pBindRotChar[target.upperArm()])
                 .normalize();
 
-        outTargetWorldRot[target.forearm()] = new Quaternionf(qAim)
+        outTargetWorldRot[target.forearm()] = new Quaternionf(qAimAndRecoil)
                 .mul(qForearmAlign)
                 .mul(pBindRotChar[target.forearm()])
                 .normalize();
 
-        outTargetWorldRot[target.hand()] = new Quaternionf(qAim)
-                .mul(qForearmAlign)
+        outTargetWorldRot[target.hand()] = new Quaternionf(qAimAndRecoil)
+                .mul(qHandAlign)
                 .mul(pBindRotChar[target.hand()])
                 .normalize();
+    }
+
+    private static Vector3f[] computePlayerBindHandFrame(
+            List<SourceBone> pBones,
+            ArmChain target,
+            boolean targetIsRightArmBone,
+            Vector3f[] pBindPosChar,
+            Quaternionf[] pBindRotChar,
+            Vector3f fallbackForearmDir
+    ) {
+        String handName = pBones.get(target.hand()).name();
+        String lower = handName != null ? handName.toLowerCase(Locale.ROOT) : "";
+        if (lower.contains("bip01_") || lower.startsWith("valvebiped.")) {
+            Quaternionf rot = pBindRotChar[target.hand()];
+            Vector3f bFwd = rot.transform(new Vector3f(1.0f, 0.0f, 0.0f)).normalize();
+            Vector3f bUp = rot.transform(new Vector3f(0.0f, 0.0f, targetIsRightArmBone ? -1.0f : 1.0f)).normalize();
+            if (bFwd.dot(fallbackForearmDir) >= 0.3f) {
+                bUp = orthogonalize(bUp, bFwd);
+                return new Vector3f[]{bFwd, bUp};
+            }
+        }
+
+        Vector3f bFwd = null;
+        int[] preferredKeys = {6, 3, 9};
+        for (int key : preferredKeys) {
+            Integer fIdx = target.fingersByKey().get(key);
+            if (fIdx != null && fIdx >= 0 && fIdx < pBindPosChar.length) {
+                bFwd = safeDirection(pBindPosChar[target.hand()], pBindPosChar[fIdx]);
+                if (bFwd != null) {
+                    break;
+                }
+            }
+        }
+        if (bFwd == null) {
+            bFwd = new Vector3f(fallbackForearmDir).normalize();
+        }
+
+        Vector3f bUp = null;
+        for (int thumbKey : new int[]{0, 1}) {
+            Integer tIdx = target.fingersByKey().get(thumbKey);
+            if (tIdx != null && tIdx >= 0 && tIdx < pBindPosChar.length) {
+                Vector3f rel = new Vector3f(pBindPosChar[tIdx]).sub(pBindPosChar[target.hand()]);
+                if (isFinite(rel) && rel.lengthSquared() > 1.0e-5f) {
+                    Vector3f orth = new Vector3f(rel).fma(-rel.dot(bFwd), bFwd);
+                    if (isFinite(orth) && orth.lengthSquared() > 1.0e-6f) {
+                        bUp = orth.normalize();
+                        break;
+                    }
+                }
+            }
+        }
+        if (bUp == null) {
+            bUp = orthogonalize(new Vector3f(0.0f, 0.0f, 1.0f), bFwd);
+        }
+        return new Vector3f[]{bFwd, bUp};
+    }
+
+    // -------------------------------------------------------------------------
+    // Tier 1.5 Anonymous Viewmodel Rig Retargeting & Ranged Recoil
+    // -------------------------------------------------------------------------
+
+    private static Quaternionf computeRangedRecoilOverlay(
+            boolean rangedWeapon,
+            WeaponAnimSlot slot,
+            float normalizedTime,
+            float scale
+    ) {
+        if (!rangedWeapon || (slot != WeaponAnimSlot.PRIMARY_ATTACK
+                && slot != WeaponAnimSlot.CROUCH_ATTACK
+                && slot != WeaponAnimSlot.PRIMARY_HIT)) {
+            return new Quaternionf();
+        }
+        float t = clamp(normalizedTime, 0.0f, 1.0f);
+        float envelope;
+        if (t < 0.16f) {
+            envelope = 0.55f + 0.45f * (float) Math.sin((t / 0.16f) * HALF_PI);
+        } else {
+            float decay = Math.max(0.0f, 1.0f - (t - 0.16f) / 0.84f);
+            envelope = decay * decay;
+        }
+        float recoilRad = (float) Math.toRadians(MAX_RANGED_RECOIL_DEG * scale) * envelope;
+        // Negative X rotation in MC Character Space (+X Left, +Y Up, +Z Fwd) pitches +Z barrel UP toward +Y
+        return new Quaternionf().rotateX(-recoilRad).normalize();
+    }
+
+    private static void applyAnonymousWeaponArmPose(
+            List<SourceBone> pBones,
+            ArmChain pPrimary,
+            ArmChain pSecondary,
+            Vector3f[] pBindPosChar,
+            Quaternionf[] pBindRotChar,
+            AnonymousRigRef anonRef,
+            Matrix4f[] sourceBones,
+            boolean rightHand,
+            boolean allowOffArm,
+            boolean rangedWeapon,
+            WeaponAnimSlot slot,
+            float normTime,
+            Quaternionf qAimAndRecoil,
+            Quaternionf[] outTargetWorldRot
+    ) {
+        ProceduralArmDirections baseDirs = rangedWeapon
+                ? proceduralRangedDirectionsForSlot(WeaponAnimSlot.IDLE, normTime)
+                : proceduralDirectionsForSlot(WeaponAnimSlot.IDLE);
+
+        WeaponArmChainSpec rightSpec = anonRef.rig().rightArm();
+        ArmDirs rightIdle = anonRef.rightIdle();
+        if (pPrimary.isValid()) {
+            Vector3f upper = new Vector3f(baseDirs.upperDir());
+            Vector3f forearm = new Vector3f(baseDirs.forearmDir());
+            Vector3f handFwd = new Vector3f(baseDirs.handFwd());
+            Vector3f handUp = new Vector3f(baseDirs.handUp());
+
+            if (rightSpec != null && rightIdle != null) {
+                ArmDirs anim = extractAnonymousChainDirsChar(rightSpec, sourceBones);
+                if (anim != null) {
+                    Quaternionf dUpper = clampQuaternionAngle(safeRotationTo(rightIdle.upperDir(), anim.upperDir()), MAX_ANON_ARM_DELTA_RAD);
+                    Quaternionf dForearm = clampQuaternionAngle(safeRotationTo(rightIdle.forearmDir(), anim.forearmDir()), MAX_ANON_ARM_DELTA_RAD);
+                    Quaternionf dHand = clampQuaternionAngle(safeRotationTo(rightIdle.handDir(), anim.handDir()), MAX_ANON_HAND_DELTA_RAD);
+                    if (rangedWeapon && (slot == WeaponAnimSlot.PRIMARY_ATTACK || slot == WeaponAnimSlot.CROUCH_ATTACK)) {
+                        dHand = dampAndClamp(dHand, 0.55f, MAX_PRIMARY_ATTACK_HAND_DELTA_RAD);
+                    }
+                    dUpper.transform(upper).normalize();
+                    dForearm.transform(forearm).normalize();
+                    dHand.transform(handFwd).normalize();
+                    dHand.transform(handUp).normalize();
+                }
+            } else {
+                ProceduralArmDirections fallback = rangedWeapon
+                        ? proceduralRangedDirectionsForSlot(slot, normTime)
+                        : proceduralDirectionsForSlot(slot);
+                upper.set(fallback.upperDir());
+                forearm.set(fallback.forearmDir());
+                handFwd.set(fallback.handFwd());
+                handUp.set(fallback.handUp());
+            }
+
+            if (!rightHand) {
+                mirrorXInPlace(upper);
+                mirrorXInPlace(forearm);
+                mirrorXInPlace(handFwd);
+                mirrorXInPlace(handUp);
+            }
+            applyDirectionalArmChain(
+                    pBones, pPrimary, rightHand,
+                    pBindPosChar, pBindRotChar,
+                    upper, forearm, handFwd, handUp,
+                    qAimAndRecoil, outTargetWorldRot
+            );
+        }
+
+        WeaponArmChainSpec leftSpec = anonRef.rig().leftArm();
+        ArmDirs leftIdle = anonRef.leftIdle();
+        if (allowOffArm && pSecondary.isValid()) {
+            Vector3f offUpper = baseDirs.offUpperDir() != null ? new Vector3f(baseDirs.offUpperDir()) : null;
+            Vector3f offForearm = baseDirs.offForearmDir() != null ? new Vector3f(baseDirs.offForearmDir()) : null;
+            Vector3f offHandFwd = baseDirs.offHandFwd() != null ? new Vector3f(baseDirs.offHandFwd()) : null;
+            Vector3f offHandUp = baseDirs.offHandUp() != null ? new Vector3f(baseDirs.offHandUp()) : null;
+
+            if (offUpper != null && offForearm != null && leftSpec != null && leftIdle != null) {
+                if (offHandFwd == null) {
+                    offHandFwd = new Vector3f(offForearm);
+                }
+                if (offHandUp == null) {
+                    offHandUp = new Vector3f(0.45f, 0.89f, 0.0f);
+                }
+                ArmDirs anim = extractAnonymousChainDirsChar(leftSpec, sourceBones);
+                if (anim != null) {
+                    Quaternionf dUpper = clampQuaternionAngle(safeRotationTo(leftIdle.upperDir(), anim.upperDir()), MAX_ANON_ARM_DELTA_RAD);
+                    Quaternionf dForearm = clampQuaternionAngle(safeRotationTo(leftIdle.forearmDir(), anim.forearmDir()), MAX_ANON_ARM_DELTA_RAD);
+                    Quaternionf dHand = clampQuaternionAngle(safeRotationTo(leftIdle.handDir(), anim.handDir()), MAX_ANON_HAND_DELTA_RAD);
+                    dUpper.transform(offUpper).normalize();
+                    dForearm.transform(offForearm).normalize();
+                    dHand.transform(offHandFwd).normalize();
+                    dHand.transform(offHandUp).normalize();
+                }
+            } else {
+                ProceduralArmDirections fallback = rangedWeapon
+                        ? proceduralRangedDirectionsForSlot(slot, normTime)
+                        : proceduralDirectionsForSlot(slot);
+                offUpper = fallback.offUpperDir() != null ? new Vector3f(fallback.offUpperDir()) : null;
+                offForearm = fallback.offForearmDir() != null ? new Vector3f(fallback.offForearmDir()) : null;
+                offHandFwd = fallback.offHandFwd() != null ? new Vector3f(fallback.offHandFwd()) : offForearm;
+                offHandUp = fallback.offHandUp() != null ? new Vector3f(fallback.offHandUp()) : new Vector3f(0.0f, 1.0f, 0.0f);
+            }
+
+            if (offUpper != null && offForearm != null) {
+                if (offHandFwd == null) {
+                    offHandFwd = new Vector3f(offForearm);
+                }
+                if (offHandUp == null) {
+                    offHandUp = new Vector3f(0.0f, 1.0f, 0.0f);
+                }
+                if (!rightHand) {
+                    mirrorXInPlace(offUpper);
+                    mirrorXInPlace(offForearm);
+                    mirrorXInPlace(offHandFwd);
+                    mirrorXInPlace(offHandUp);
+                }
+                applyDirectionalArmChain(
+                        pBones, pSecondary, !rightHand,
+                        pBindPosChar, pBindRotChar,
+                        offUpper, offForearm, offHandFwd, offHandUp,
+                        qAimAndRecoil, outTargetWorldRot
+                );
+            }
+        }
+    }
+
+    private static VanillaArmsPose computeVanillaAnonymousArmsPose(
+            AnonymousRigRef anonRef,
+            Matrix4f[] sourceBones,
+            boolean rightHand,
+            boolean allowOffArm,
+            boolean rangedWeapon,
+            WeaponAnimSlot slot,
+            float normTime,
+            Quaternionf qPitchAndRecoil
+    ) {
+        ProceduralArmDirections baseDirs = rangedWeapon
+                ? proceduralRangedDirectionsForSlot(WeaponAnimSlot.IDLE, normTime)
+                : proceduralDirectionsForSlot(WeaponAnimSlot.IDLE);
+
+        Vector3f pUpper = new Vector3f(baseDirs.upperDir());
+        Vector3f pForearm = new Vector3f(baseDirs.forearmDir());
+        WeaponArmChainSpec rightSpec = anonRef.rig().rightArm();
+        ArmDirs rightIdle = anonRef.rightIdle();
+        if (rightSpec != null && rightIdle != null) {
+            ArmDirs anim = extractAnonymousChainDirsChar(rightSpec, sourceBones);
+            if (anim != null) {
+                Quaternionf dUpper = clampQuaternionAngle(safeRotationTo(rightIdle.upperDir(), anim.upperDir()), MAX_ANON_ARM_DELTA_RAD);
+                Quaternionf dFore = clampQuaternionAngle(safeRotationTo(rightIdle.forearmDir(), anim.forearmDir()), MAX_ANON_ARM_DELTA_RAD);
+                dUpper.transform(pUpper).normalize();
+                dFore.transform(pForearm).normalize();
+            }
+        } else {
+            ProceduralArmDirections fallback = rangedWeapon
+                    ? proceduralRangedDirectionsForSlot(slot, normTime)
+                    : proceduralDirectionsForSlot(slot);
+            pUpper.set(fallback.upperDir());
+            pForearm.set(fallback.forearmDir());
+        }
+
+        Vector3f primaryChord = new Vector3f(pUpper).add(pForearm);
+        if (primaryChord.lengthSquared() < 1.0e-6f) {
+            primaryChord.set(0.0f, -0.35f, 0.94f);
+        } else {
+            primaryChord.normalize();
+        }
+        if (!rightHand) {
+            mirrorXInPlace(primaryChord);
+        }
+        qPitchAndRecoil.transform(primaryChord);
+        VanillaArmAngles primary = directionCharToVanillaAngles(primaryChord);
+
+        VanillaArmAngles secondary = VanillaArmAngles.INVALID;
+        if (allowOffArm) {
+            Vector3f oUpper = baseDirs.offUpperDir() != null ? new Vector3f(baseDirs.offUpperDir()) : null;
+            Vector3f oForearm = baseDirs.offForearmDir() != null ? new Vector3f(baseDirs.offForearmDir()) : null;
+            WeaponArmChainSpec leftSpec = anonRef.rig().leftArm();
+            ArmDirs leftIdle = anonRef.leftIdle();
+            if (oUpper != null && oForearm != null && leftSpec != null && leftIdle != null) {
+                ArmDirs anim = extractAnonymousChainDirsChar(leftSpec, sourceBones);
+                if (anim != null) {
+                    Quaternionf dUpper = clampQuaternionAngle(safeRotationTo(leftIdle.upperDir(), anim.upperDir()), MAX_ANON_ARM_DELTA_RAD);
+                    Quaternionf dFore = clampQuaternionAngle(safeRotationTo(leftIdle.forearmDir(), anim.forearmDir()), MAX_ANON_ARM_DELTA_RAD);
+                    dUpper.transform(oUpper).normalize();
+                    dFore.transform(oForearm).normalize();
+                }
+            } else {
+                ProceduralArmDirections fallback = rangedWeapon
+                        ? proceduralRangedDirectionsForSlot(slot, normTime)
+                        : proceduralDirectionsForSlot(slot);
+                oUpper = fallback.offUpperDir() != null ? new Vector3f(fallback.offUpperDir()) : null;
+                oForearm = fallback.offForearmDir() != null ? new Vector3f(fallback.offForearmDir()) : null;
+            }
+            if (oUpper != null && oForearm != null) {
+                Vector3f offChord = new Vector3f(oUpper).add(oForearm);
+                if (offChord.lengthSquared() >= 1.0e-6f) {
+                    offChord.normalize();
+                    if (!rightHand) {
+                        mirrorXInPlace(offChord);
+                    }
+                    qPitchAndRecoil.transform(offChord);
+                    secondary = directionCharToVanillaAngles(offChord);
+                }
+            }
+        }
+        return new VanillaArmsPose(primary, secondary);
+    }
+
+    private static AnonymousRigRef getAnonymousRigRef(LoadedSourceModel weaponModel) {
+        AnonymousRigRef cached = ANON_RIG_CACHE.get(weaponModel);
+        if (cached != null) {
+            return cached;
+        }
+        WeaponArmRig rig = FirstPersonWeaponArms.extractWeaponArmRig(weaponModel, 0, Map.of(), null);
+        if (!rig.hasAnyArm()) {
+            ANON_RIG_CACHE.put(weaponModel, AnonymousRigRef.EMPTY);
+            return AnonymousRigRef.EMPTY;
+        }
+
+        SourceSequence idleSeq = findReferenceIdleSequence(weaponModel);
+        Matrix4f[] idleWorld = solveSourceWorldPose(weaponModel, idleSeq);
+        ArmDirs rightIdle = rig.rightArm() != null ? extractAnonymousChainDirsChar(rig.rightArm(), idleWorld) : null;
+        ArmDirs leftIdle = rig.leftArm() != null ? extractAnonymousChainDirsChar(rig.leftArm(), idleWorld) : null;
+
+        AnonymousRigRef ref = new AnonymousRigRef(rig, rightIdle, leftIdle);
+        ANON_RIG_CACHE.put(weaponModel, ref);
+        return ref;
+    }
+
+    private static @Nullable SourceSequence findReferenceIdleSequence(LoadedSourceModel model) {
+        WeaponAnimationMap map = WeaponAnimationMap.analyze(model, null);
+        String mappedIdle = map.firstOf(WeaponAnimSlot.IDLE);
+        if (mappedIdle != null) {
+            SourceSequence seq = model.findSequence(mappedIdle);
+            if (seq != null && !seq.frames().isEmpty()) {
+                return seq;
+            }
+        }
+        for (SourceSequence seq : model.sequences()) {
+            String lower = seq.name().toLowerCase(Locale.ROOT);
+            if (lower.contains("idle") && !seq.frames().isEmpty()) {
+                return seq;
+            }
+        }
+        for (SourceSequence seq : model.sequences()) {
+            if (!seq.frames().isEmpty()) {
+                return seq;
+            }
+        }
+        return null;
+    }
+
+    private static Matrix4f[] solveSourceWorldPose(LoadedSourceModel model, @Nullable SourceSequence seq) {
+        List<SourceBone> bones = model.bones();
+        int count = bones.size();
+        Vector3f[] localPos = MdlSequencePlayer.allocateBindPositions(model);
+        Quaternionf[] localRot = MdlSequencePlayer.allocateBindRotations(model);
+        if (seq != null && !seq.frames().isEmpty()) {
+            MdlSequencePlayer.sample(model, seq, 0.0f, false, localPos, localRot);
+        }
+        Matrix4f[] local = new Matrix4f[count];
+        for (int i = 0; i < count; i++) {
+            local[i] = new Matrix4f().translationRotate(localPos[i], safeNormalize(localRot[i]));
+        }
+        Matrix4f[] world = new Matrix4f[count];
+        byte[] state = new byte[count];
+        for (int i = 0; i < count; i++) {
+            if (state[i] == 0) {
+                resolveSourceBindBone(i, bones, local, world, state);
+            }
+        }
+        return world;
+    }
+
+    private static @Nullable ArmDirs extractAnonymousChainDirsChar(
+            WeaponArmChainSpec chain,
+            Matrix4f[] srcWorld
+    ) {
+        Vector3f wHandSrc = evalAnonymousPoint(chain, chain.handBone(), chain.localHandPos(), srcWorld);
+        Vector3f wForearmSrc = chain.rigidCluster()
+                ? evalAnonymousPoint(chain, chain.handBone(), chain.localForearmPos(), srcWorld)
+                : evalAnonymousPoint(chain, chain.forearmBone(), null, srcWorld);
+        if (wHandSrc == null || wForearmSrc == null) {
+            return null;
+        }
+        Vector3f wUpperSrc = chain.rigidCluster()
+                ? evalAnonymousPoint(chain, chain.handBone(), chain.localUpperPos(), srcWorld)
+                : (chain.upperArmBone() >= 0 ? evalAnonymousPoint(chain, chain.upperArmBone(), null, srcWorld) : null);
+        Vector3f wKnucklesSrc = chain.rigidCluster()
+                ? evalAnonymousPoint(chain, chain.handBone(), chain.localFingerPos(), srcWorld)
+                : evalAnonymousAveragePoints(chain.fingerKnuckleBones(), srcWorld);
+
+        Vector3f pHand = Q_SRC_VM_TO_CHAR.transform(wHandSrc, new Vector3f());
+        Vector3f pForearm = Q_SRC_VM_TO_CHAR.transform(wForearmSrc, new Vector3f());
+        Vector3f forearmDir = safeDirection(pForearm, pHand);
+        if (forearmDir == null) {
+            return null;
+        }
+
+        Vector3f upperDir = null;
+        if (wUpperSrc != null) {
+            Vector3f pUpper = Q_SRC_VM_TO_CHAR.transform(wUpperSrc, new Vector3f());
+            upperDir = safeDirection(pUpper, pForearm);
+        }
+        if (upperDir == null) {
+            upperDir = chain.rightSide()
+                    ? new Vector3f(-0.22f, -0.45f, 0.86f).normalize()
+                    : new Vector3f(0.22f, -0.45f, 0.86f).normalize();
+        }
+
+        Vector3f handDir = null;
+        if (wKnucklesSrc != null) {
+            Vector3f pKnuckles = Q_SRC_VM_TO_CHAR.transform(wKnucklesSrc, new Vector3f());
+            Vector3f raw = safeDirection(pHand, pKnuckles);
+            if (raw != null) {
+                handDir = clampDirectionAngle(forearmDir, raw, MAX_ANON_HAND_DELTA_RAD);
+            }
+        }
+        if (handDir == null) {
+            handDir = new Vector3f(forearmDir);
+        }
+        return new ArmDirs(upperDir, forearmDir, handDir);
+    }
+
+    private static @Nullable Vector3f evalAnonymousPoint(
+            WeaponArmChainSpec chain,
+            int boneIdx,
+            @Nullable Vector3f localPos,
+            Matrix4f[] srcWorld
+    ) {
+        if (boneIdx < 0 || boneIdx >= srcWorld.length || srcWorld[boneIdx] == null) {
+            return null;
+        }
+        if (chain.rigidCluster() && localPos != null) {
+            Vector3f out = srcWorld[boneIdx].transformPosition(new Vector3f(localPos));
+            return isFinite(out) ? out : null;
+        }
+        Vector3f out = srcWorld[boneIdx].getTranslation(new Vector3f());
+        return isFinite(out) ? out : null;
+    }
+
+    private static @Nullable Vector3f evalAnonymousAveragePoints(int[] boneIndices, Matrix4f[] srcWorld) {
+        if (boneIndices == null || boneIndices.length == 0) {
+            return null;
+        }
+        Vector3f sum = new Vector3f();
+        int count = 0;
+        for (int b : boneIndices) {
+            if (b >= 0 && b < srcWorld.length && srcWorld[b] != null) {
+                Vector3f p = srcWorld[b].getTranslation(new Vector3f());
+                if (isFinite(p)) {
+                    sum.add(p);
+                    count++;
+                }
+            }
+        }
+        return count > 0 ? sum.div(count) : null;
     }
 
     private static ModelPoseResult rebuildPoseTopologically(
@@ -898,25 +1642,73 @@ public final class WeaponArmRetargeter {
         return new ArmChain(-1, -1, -1, -1, Map.of());
     }
 
-    private static ArmChain resolveArmChain(List<SourceBone> bones, MappedSkeleton rig, boolean rightSide) {
+    private static ArmChain resolveArmChain(
+            List<SourceBone> bones,
+            MappedSkeleton rig,
+            boolean rightSide,
+            boolean allowLeafProxy
+    ) {
         int clavicle = rig.indexOf(rightSide ? ValveBipedBone.R_CLAVICLE : ValveBipedBone.L_CLAVICLE);
         int upperArm = rig.indexOf(rightSide ? ValveBipedBone.R_UPPERARM : ValveBipedBone.L_UPPERARM);
         int forearm = rig.indexOf(rightSide ? ValveBipedBone.R_FOREARM : ValveBipedBone.L_FOREARM);
         int hand = rig.indexOf(rightSide ? ValveBipedBone.R_HAND : ValveBipedBone.L_HAND);
+        int oppositeUpperArm = rig.indexOf(rightSide ? ValveBipedBone.L_UPPERARM : ValveBipedBone.R_UPPERARM);
 
         if (upperArm < 0 || forearm < 0 || hand < 0) {
             return emptyChain();
         }
-        // Guard disconnected hierarchies (e.g. broken rigs where Hand is not under Forearm or Forearm not under UpperArm)
-        if (!isDescendant(bones, forearm, upperArm) || !isDescendant(bones, hand, forearm)) {
+        // Guard disconnected hierarchies (allowing 1-hop zero-offset leaf proxy bones on source weapons)
+        if (!isChainDescendant(bones, forearm, upperArm, oppositeUpperArm, allowLeafProxy)
+                || !isChainDescendant(bones, hand, forearm, oppositeUpperArm, allowLeafProxy)) {
             return emptyChain();
         }
-        if (clavicle >= 0 && !isDescendant(bones, upperArm, clavicle)) {
+        if (clavicle >= 0 && !isChainDescendant(bones, upperArm, clavicle, oppositeUpperArm, allowLeafProxy)) {
             clavicle = -1;
         }
 
-        Map<Integer, Integer> fingers = collectFingerMap(bones, hand, rightSide);
+        Map<Integer, Integer> fingers = collectFingerMap(bones, hand, rightSide, oppositeUpperArm, allowLeafProxy);
         return new ArmChain(clavicle, upperArm, forearm, hand, fingers);
+    }
+
+    private static boolean isChainDescendant(
+            List<SourceBone> bones,
+            int childIdx,
+            int ancestorIdx,
+            int oppositeUpperArm,
+            boolean allowLeafProxy
+    ) {
+        if (isDescendant(bones, childIdx, ancestorIdx)) {
+            return true;
+        }
+        if (!allowLeafProxy
+                || childIdx < 0 || childIdx >= bones.size()
+                || ancestorIdx < 0 || ancestorIdx >= bones.size()
+                || childIdx == ancestorIdx) {
+            return false;
+        }
+        SourceBone ancBone = bones.get(ancestorIdx);
+        int ancDriver = ancBone.parentIndex();
+        if (ancDriver < 0 || ancDriver >= bones.size()
+                || ancBone.restPos().lengthSquared() > LEAF_PROXY_OFFSET_SQ_MAX) {
+            return false;
+        }
+        if (oppositeUpperArm >= 0
+                && (oppositeUpperArm == ancDriver || isDescendant(bones, oppositeUpperArm, ancDriver))) {
+            return false;
+        }
+        ValveBipedBone driverSlot = ValveBipedMapper.resolve(bones.get(ancDriver).name());
+        if (driverSlot == ValveBipedBone.PELVIS
+                || driverSlot == ValveBipedBone.SPINE
+                || driverSlot == ValveBipedBone.SPINE1
+                || driverSlot == ValveBipedBone.SPINE2
+                || driverSlot == ValveBipedBone.SPINE4) {
+            return false;
+        }
+        int childParent = bones.get(childIdx).parentIndex();
+        if (childParent < 0 || childParent >= bones.size() || childParent == ancDriver) {
+            return false;
+        }
+        return isDescendant(bones, childParent, ancDriver);
     }
 
     private static boolean isDescendant(List<SourceBone> bones, int childIdx, int ancestorIdx) {
@@ -941,15 +1733,29 @@ public final class WeaponArmRetargeter {
         return false;
     }
 
-    private static Map<Integer, Integer> collectFingerMap(List<SourceBone> bones, int handIdx, boolean rightSide) {
+    private static Map<Integer, Integer> collectFingerMap(
+            List<SourceBone> bones,
+            int handIdx,
+            boolean rightSide,
+            int oppositeUpperArm,
+            boolean allowLeafProxy
+    ) {
         Map<Integer, Integer> map = new HashMap<>();
-        for (int i = 0; i < bones.size(); i++) {
-            if (!isDescendant(bones, i, handIdx)) {
-                continue;
-            }
-            int key = canonicalFingerKey(bones.get(i).name(), rightSide);
-            if (key >= 0) {
-                map.putIfAbsent(key, i);
+        // Pass 1 prioritizes canonical ValveBiped.Bip01_*_Finger* proxies over driver UE4 finger bones
+        for (int pass = 0; pass < 2; pass++) {
+            boolean valveOnly = (pass == 0);
+            for (int i = 0; i < bones.size(); i++) {
+                if (!isChainDescendant(bones, i, handIdx, oppositeUpperArm, allowLeafProxy)) {
+                    continue;
+                }
+                String name = bones.get(i).name();
+                if (valveOnly && (name == null || !VALVE_FINGER_PATTERN.matcher(name.trim().toLowerCase(Locale.ROOT)).find())) {
+                    continue;
+                }
+                int key = canonicalFingerKey(name, rightSide);
+                if (key >= 0) {
+                    map.putIfAbsent(key, i);
+                }
             }
         }
         return map;
@@ -960,7 +1766,7 @@ public final class WeaponArmRetargeter {
             return -1;
         }
         String lower = boneName.trim().toLowerCase(Locale.ROOT);
-        if (lower.contains("weapon") || lower.contains("attach")
+        if (lower.contains("weapon") || lower.contains("attach") || lower.contains("metacarpal")
                 || lower.contains("sword") || lower.contains("blade") || lower.contains("gun")) {
             return -1;
         }
@@ -996,9 +1802,15 @@ public final class WeaponArmRetargeter {
         for (int idx = lower.length() - 1; idx >= 0; idx--) {
             char c = lower.charAt(idx);
             if (c >= '0' && c <= '9') {
-                int num = c - '0';
-                // Mixamo uses 1/2/3; TF2 uses 0/1/2
-                if (lower.contains("mixamorig") || num == 3) {
+                int end = idx + 1;
+                int start = idx;
+                while (start > 0 && Character.isDigit(lower.charAt(start - 1))) {
+                    start--;
+                }
+                int num = Integer.parseInt(lower.substring(start, end));
+                boolean zeroPadded = (end - start) >= 2 && lower.charAt(start) == '0';
+                // Mixamo (1/2/3), UE4 (_01/_02/_03), and TF2 (0/1/2)
+                if (lower.contains("mixamorig") || zeroPadded || num == 3) {
                     segment = Math.max(0, Math.min(2, num - 1));
                 } else {
                     segment = Math.max(0, Math.min(2, num));
@@ -1209,6 +2021,73 @@ public final class WeaponArmRetargeter {
         };
     }
 
+    private static ProceduralArmDirections proceduralRangedDirectionsForSlot(WeaponAnimSlot slot, float normalizedTime) {
+        float t = clamp(normalizedTime, 0.0f, 1.0f);
+        return switch (slot) {
+            case RELOAD -> {
+                float magPhase = (float) Math.sin(t * Math.PI);
+                Vector3f upper = new Vector3f(-0.22f, -0.45f, 0.86f).lerp(new Vector3f(-0.14f, -0.35f, 0.92f), magPhase).normalize();
+                Vector3f forearm = new Vector3f(0.26f, 0.08f, 0.96f).lerp(new Vector3f(0.32f, 0.28f, 0.90f), magPhase).normalize();
+                Vector3f handFwd = new Vector3f(0.00f, 0.02f, 1.00f).lerp(new Vector3f(0.18f, 0.25f, 0.95f), magPhase).normalize();
+                Vector3f handUp = new Vector3f(0.00f, 1.00f, 0.00f).lerp(new Vector3f(0.28f, 0.96f, 0.00f), magPhase).normalize();
+                Vector3f offUpper = new Vector3f(0.18f, -0.42f, 0.89f).lerp(new Vector3f(0.08f, -0.78f, 0.62f), magPhase).normalize();
+                Vector3f offForearm = new Vector3f(-0.38f, 0.16f, 0.91f).lerp(new Vector3f(-0.18f, -0.35f, 0.92f), magPhase).normalize();
+                Vector3f offHandFwd = new Vector3f(-0.25f, 0.12f, 0.96f).lerp(new Vector3f(-0.10f, -0.20f, 0.97f), magPhase).normalize();
+                Vector3f offHandUp = new Vector3f(0.45f, 0.89f, 0.00f).lerp(new Vector3f(0.20f, 0.98f, 0.00f), magPhase).normalize();
+                yield new ProceduralArmDirections(upper, forearm, handFwd, handUp, offUpper, offForearm, offHandFwd, offHandUp);
+            }
+            case DRAW, CROUCH_DRAW -> {
+                Vector3f upper = new Vector3f(-0.18f, -0.68f, 0.71f).lerp(new Vector3f(-0.22f, -0.45f, 0.86f), t).normalize();
+                Vector3f forearm = new Vector3f(0.22f, -0.15f, 0.96f).lerp(new Vector3f(0.26f, 0.08f, 0.96f), t).normalize();
+                Vector3f handFwd = new Vector3f(0.10f, -0.10f, 0.99f).lerp(new Vector3f(0.00f, 0.02f, 1.00f), t).normalize();
+                Vector3f offUpper = new Vector3f(0.22f, -0.62f, 0.75f).lerp(new Vector3f(0.18f, -0.42f, 0.89f), t).normalize();
+                Vector3f offForearm = new Vector3f(-0.25f, -0.10f, 0.96f).lerp(new Vector3f(-0.38f, 0.16f, 0.91f), t).normalize();
+                Vector3f offHandFwd = new Vector3f(-0.15f, -0.05f, 0.98f).lerp(new Vector3f(-0.25f, 0.12f, 0.96f), t).normalize();
+                yield new ProceduralArmDirections(
+                        upper, forearm, handFwd, new Vector3f(0.0f, 1.0f, 0.0f),
+                        offUpper, offForearm, offHandFwd, new Vector3f(0.45f, 0.89f, 0.0f)
+                );
+            }
+            case HOLSTER -> new ProceduralArmDirections(
+                    new Vector3f(-0.18f, -0.94f, 0.28f),
+                    new Vector3f(-0.05f, -0.88f, 0.47f),
+                    new Vector3f(0.00f, -0.82f, 0.57f),
+                    new Vector3f(0.00f, 0.00f, 1.00f),
+                    null, null, null, null
+            );
+            case RUN_START, RUN_LOOP, RUN_END -> new ProceduralArmDirections(
+                    new Vector3f(-0.18f, -0.58f, 0.79f),
+                    new Vector3f(0.45f, -0.05f, 0.89f),
+                    new Vector3f(0.55f, -0.05f, 0.83f),
+                    new Vector3f(0.00f, 1.00f, 0.00f),
+                    new Vector3f(0.18f, -0.52f, 0.83f),
+                    new Vector3f(-0.30f, 0.05f, 0.95f),
+                    new Vector3f(-0.15f, 0.08f, 0.98f),
+                    new Vector3f(0.35f, 0.94f, 0.00f)
+            );
+            case INSPECT -> new ProceduralArmDirections(
+                    new Vector3f(-0.12f, -0.32f, 0.94f),
+                    new Vector3f(0.38f, 0.28f, 0.88f),
+                    new Vector3f(0.35f, 0.22f, 0.91f),
+                    new Vector3f(-0.40f, 0.91f, 0.00f),
+                    new Vector3f(0.15f, -0.38f, 0.91f),
+                    new Vector3f(-0.32f, 0.24f, 0.92f),
+                    new Vector3f(-0.20f, 0.22f, 0.95f),
+                    new Vector3f(0.45f, 0.89f, 0.00f)
+            );
+            default -> new ProceduralArmDirections(
+                    new Vector3f(-0.22f, -0.45f, 0.86f),
+                    new Vector3f(0.26f, 0.08f, 0.96f),
+                    new Vector3f(0.00f, 0.02f, 1.00f),
+                    new Vector3f(0.00f, 1.00f, 0.00f),
+                    new Vector3f(0.18f, -0.42f, 0.89f),
+                    new Vector3f(-0.38f, 0.16f, 0.91f),
+                    new Vector3f(-0.25f, 0.12f, 0.96f),
+                    new Vector3f(0.45f, 0.89f, 0.00f)
+            );
+        };
+    }
+
     // -------------------------------------------------------------------------
     // Bind Skeleton Solvers & Low-Level Math Utilities
     // -------------------------------------------------------------------------
@@ -1347,6 +2226,59 @@ public final class WeaponArmRetargeter {
                 unit.z / sinHalf,
                 maxAngleRad
         ).normalize();
+    }
+
+    private static float quaternionAngleRad(Quaternionf q) {
+        Quaternionf unit = safeNormalize(q);
+        float absW = Math.min(1.0f, Math.abs(unit.w));
+        return 2.0f * (float) Math.acos(absW);
+    }
+
+    private static Quaternionf alignOrthonormalFrame(
+            Vector3f fromPrimary,
+            Vector3f fromSecondary,
+            Vector3f toPrimary,
+            Vector3f toSecondary
+    ) {
+        Vector3f p1 = new Vector3f(fromPrimary).normalize();
+        Vector3f p2 = orthogonalize(fromSecondary, p1);
+        Vector3f p3 = new Vector3f(p1).cross(p2).normalize();
+        Matrix3f mFrom = new Matrix3f(p1, p2, p3);
+
+        Vector3f t1 = new Vector3f(toPrimary).normalize();
+        Vector3f t2 = orthogonalize(toSecondary, t1);
+        Vector3f t3 = new Vector3f(t1).cross(t2).normalize();
+        Matrix3f mTo = new Matrix3f(t1, t2, t3);
+
+        Matrix3f rot = new Matrix3f(mTo).mul(new Matrix3f(mFrom).transpose());
+        return safeNormalize(new Quaternionf().setFromNormalized(rot));
+    }
+
+    private static Vector3f clampDirectionAngle(Vector3f refUnit, Vector3f targetUnit, float maxAngleRad) {
+        float dot = Math.max(-1.0f, Math.min(1.0f, refUnit.dot(targetUnit)));
+        float angle = (float) Math.acos(dot);
+        if (!Float.isFinite(angle) || angle <= maxAngleRad || angle < 1.0e-5f) {
+            return targetUnit;
+        }
+        Vector3f axis = new Vector3f(refUnit).cross(targetUnit);
+        if (axis.lengthSquared() < 1.0e-8f) {
+            return new Vector3f(refUnit);
+        }
+        axis.normalize();
+        return new Quaternionf().fromAxisAngleRad(axis, maxAngleRad)
+                .transform(refUnit, new Vector3f())
+                .normalize();
+    }
+
+    private static Vector3f orthogonalize(Vector3f vec, Vector3f unitAxis) {
+        Vector3f out = new Vector3f(vec).fma(-vec.dot(unitAxis), unitAxis);
+        if (!isFinite(out) || out.lengthSquared() < 1.0e-6f) {
+            Vector3f alt = Math.abs(unitAxis.y) < 0.9f
+                    ? new Vector3f(0.0f, 1.0f, 0.0f)
+                    : new Vector3f(1.0f, 0.0f, 0.0f);
+            out.set(alt).fma(-alt.dot(unitAxis), unitAxis);
+        }
+        return out.normalize();
     }
 
     private static @Nullable Vector3f safeDirection(Vector3f from, Vector3f to) {

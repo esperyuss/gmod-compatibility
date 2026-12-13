@@ -11,6 +11,7 @@ import com.gmodmodels.common.emote.EmoteCatalog;
 import com.gmodmodels.common.network.ModNetworking;
 import com.gmodmodels.config.EmotePreferencesStore;
 import com.gmodmodels.config.EmotePreferencesStore.EmoteCameraMode;
+import com.gmodmodels.source.model.CanonicalValveBipedBind;
 import com.gmodmodels.source.model.LoadedSourceModel;
 import com.gmodmodels.source.model.SourceBone;
 import com.gmodmodels.source.model.SourceBoneKeyframe;
@@ -464,6 +465,196 @@ class EmoteRetargeterTest {
         }
     }
 
+    @Test
+    void zeroedBindPoseValveBipedEmoteRigRetargetsUprightGroundedAndBounded() {
+        LoadedSourceModel standardPlayer = buildSyntheticHumanoid("test/zero_player_std", 18.0f, 17.0f, 12.0f, 10.0f, false);
+        LoadedSourceModel shortLeggedPlayer = buildSyntheticHumanoid("test/zero_player_short", 8.5f, 7.5f, 9.0f, 7.5f, true);
+        LoadedSourceModel negYRig = buildNegYBindHumanoid("test/non_zero_negy");
+
+        // Build a 23-bone ValveBiped emote rig with completely zeroed/identity mstudiobone_t headers (like wOS UAP MDLs)
+        LoadedSourceModel zeroRig = buildZeroedBindValveBipedRig("test/zero_wos_uap_rig");
+        assertTrue(CanonicalValveBipedBind.isDegenerateZeroBindPose(zeroRig.bones()));
+        assertFalse(CanonicalValveBipedBind.isDegenerateZeroBindPose(standardPlayer.bones()));
+        assertFalse(CanonicalValveBipedBind.isDegenerateZeroBindPose(negYRig.bones()));
+
+        // Verify repaired inverse binds satisfy worldBind * poseToBone == I
+        List<SourceBone> repairedBones = CanonicalValveBipedBind.repairBonesIfDegenerate(zeroRig.bones());
+        assertFalse(CanonicalValveBipedBind.isDegenerateZeroBindPose(repairedBones));
+        Matrix4f[] repairedWorld = new Matrix4f[repairedBones.size()];
+        for (int i = 0; i < repairedBones.size(); i++) {
+            SourceBone b = repairedBones.get(i);
+            Matrix4f local = new Matrix4f().translationRotate(b.restPos(), b.restQuat());
+            repairedWorld[i] = b.parentIndex() >= 0 ? new Matrix4f(repairedWorld[b.parentIndex()]).mul(local) : local;
+            Matrix4f prod = new Matrix4f(repairedWorld[i]).mul(b.poseToBone());
+            assertTrue(prod.equals(new Matrix4f(), 1.0e-4f),
+                    "Repaired poseToBone must be exact inverse bind for " + b.name());
+        }
+
+        // Build keyframes using canonical HL2 bone-local rest transforms, with Pelvis rotated +90 deg Z into entity +X forward
+        Map<Integer, Vector3f> posMap = new HashMap<>();
+        Map<Integer, Quaternionf> rotMap = new HashMap<>();
+        for (SourceBone rb : repairedBones) {
+            posMap.put(rb.index(), new Vector3f(rb.restPos()));
+            rotMap.put(rb.index(), new Quaternionf(rb.restQuat()));
+        }
+        SourceBone pelvisCanon = repairedBones.get(0);
+        posMap.put(0, new Vector3f(2.0f, pelvisCanon.restPos().y, pelvisCanon.restPos().z));
+        rotMap.put(0, new Quaternionf().rotateZ(1.5707964f).mul(pelvisCanon.restQuat()).normalize());
+
+        SourceSequence seq = new SourceSequence(
+                "wos_zero_bind_stand",
+                30.0f,
+                SourceSequence.STUDIO_LOOPING,
+                List.of(new SourceBoneKeyframe(posMap, rotMap), new SourceBoneKeyframe(posMap, rotMap))
+        );
+        EmoteDefinition def = makeSequenceEmote("wos:zero_bind_test", "Zero Bind Test", true, 0.0f, 0.0f, 0.0f);
+
+        for (LoadedSourceModel player : List.of(standardPlayer, shortLeggedPlayer)) {
+            ModelAppearanceConfig cfg = ModelAppearanceConfig.DEFAULT.withModelId(player.modelId());
+            ModelPoseResult bindPose = evaluateBindPose(player, cfg);
+            ModelPoseResult pose = EmoteRetargeter.retargetFullBody(player, cfg, zeroRig, seq, 0.25f, def);
+
+            assertAllMatricesFiniteAndProper(pose.worldBoneMatrices());
+            assertAllMatricesFiniteAndProper(pose.skinningMatrices());
+            assertAllBoneLengthsPreserved(player, bindPose, pose, 1.0e-4f);
+
+            MappedSkeleton pRig = ValveBipedMapper.mapSkeleton(player.bones());
+            Vector3f pelv = pose.worldBoneMatrices()[pRig.indexOf(ValveBipedBone.PELVIS)].getTranslation(new Vector3f());
+            Vector3f head = pose.worldBoneMatrices()[pRig.indexOf(ValveBipedBone.HEAD)].getTranslation(new Vector3f());
+            Vector3f torsoDir = new Vector3f(head).sub(pelv).normalize();
+            assertTrue(torsoDir.y > 0.85f, "Zero-bind emote must stand upright, got torsoDir=" + torsoDir);
+
+            double pelvXZ = Math.hypot(pelv.x, pelv.z);
+            assertTrue(pelvXZ < 0.35, "Zero-bind pelvis horizontal travel must be proportional, got " + pelvXZ);
+
+            Vector3f left = pose.worldBoneMatrices()[pRig.indexOf(ValveBipedBone.L_UPPERARM)].getTranslation(new Vector3f());
+            Vector3f right = pose.worldBoneMatrices()[pRig.indexOf(ValveBipedBone.R_UPPERARM)].getTranslation(new Vector3f());
+            Vector3f lr = new Vector3f(left).sub(right);
+            lr.y = 0.0f;
+            lr.normalize();
+            Vector3f fwd = new Vector3f(lr).cross(0.0f, 1.0f, 0.0f).normalize();
+            assertTrue(fwd.z > 0.90f, "Zero-bind emote must face +Z_char, got fwd=" + fwd);
+
+            float minFootY = minYOfSlots(pRig, pose.worldBoneMatrices(),
+                    ValveBipedBone.L_FOOT, ValveBipedBone.R_FOOT, ValveBipedBone.L_TOE, ValveBipedBone.R_TOE);
+            float minAllY = minYOfAllMapped(pRig, pose.worldBoneMatrices());
+            assertTrue(minFootY >= -0.01f, "Feet must stay grounded, got " + minFootY);
+            assertTrue(minAllY >= 0.02f - 1.0e-4f, "Safety floor clamp must hold, got " + minAllY);
+        }
+
+        VanillaEmotePose vp = EmoteRetargeter.computeVanillaPlayerPose(zeroRig, seq, 0.25f, def);
+        assertVanillaPoseValidAndFinite(vp);
+        assertTrue(Math.abs(vp.pelvisEulerRad().x) < 0.35f, "Vanilla pelvis must be upright, got pitch=" + vp.pelvisEulerRad().x);
+        assertTrue(Math.abs(vp.pelvisEulerRad().y) < 0.25f, "Vanilla pelvis must face forward, got yaw=" + vp.pelvisEulerRad().y);
+        assertTrue(Math.hypot(vp.rootOffsetBlocks().x, vp.rootOffsetBlocks().z) < 0.35f,
+                "Vanilla rootXZ must stay proportional, got " + vp.rootOffsetBlocks());
+        assertTrue(vp.rootOffsetBlocks().y >= -0.35f, "Vanilla rootY must not sink, got " + vp.rootOffsetBlocks().y);
+    }
+
+    @Test
+    void realUltimateAnimationPackWosAndActModRetargetUprightAndMatchParity() throws Exception {
+        Path actModUap = resolveOptionalAsset("gmodmodels.test.actModUapGma", "GMODMODELS_TEST_ACTMOD_UAP_GMA");
+        Path wosUap = resolveOptionalAsset("gmodmodels.test.wosUapGma", "GMODMODELS_TEST_WOS_UAP_GMA");
+        Assumptions.assumeTrue(actModUap != null && wosUap != null, "Ultimate Animation Pack GMAs not present locally");
+
+        SourceVfs vfs = new SourceVfs(tempDir.resolve("uap_retarget"), false);
+        vfs.mountGma(actModUap);
+        vfs.mountGma(wosUap);
+        EmoteCatalog catalog = EmoteCatalog.getInstance();
+        catalog.reload(vfs);
+
+        LoadedSourceModel standardPlayer = buildSyntheticHumanoid("test/uap_player_std", 18.0f, 17.0f, 12.0f, 10.0f, false);
+        LoadedSourceModel shortPlayer = buildSyntheticHumanoid("test/uap_player_short", 8.5f, 7.5f, 9.0f, 7.5f, true);
+
+        List<String> standingDances = List.of(
+                "wos_uap_fortnite_crackdown",
+                "wos_uap_fortnite_advanced_math",
+                "wos_uap_tf2_all_aerobic",
+                "wos_uap_tf2_demoman_conga",
+                "arona_dance",
+                "kakalupa_shuffle_1",
+                "tf2_all_aerobic"
+        );
+
+        for (String id : standingDances) {
+            EmoteDefinition def = catalog.findById(id);
+            assertNotNull(def, "Expected emote " + id);
+            EmoteCatalog.DecodedEmoteClip clip = catalog.loadClip(id, false);
+            assertNotNull(clip, "Expected clip " + id);
+            assertFalse(CanonicalValveBipedBind.isDegenerateZeroBindPose(clip.emoteRig().bones()),
+                    "Loaded emoteRig for " + id + " must already have canonical bind pose repaired");
+
+            float dur = Math.max(0.5f, clip.sequence().durationSeconds());
+            for (LoadedSourceModel player : List.of(standardPlayer, shortPlayer)) {
+                ModelAppearanceConfig cfg = ModelAppearanceConfig.DEFAULT.withModelId(player.modelId());
+                ModelPoseResult bindPose = evaluateBindPose(player, cfg);
+                MappedSkeleton pRig = ValveBipedMapper.mapSkeleton(player.bones());
+                int pPelvis = pRig.indexOf(ValveBipedBone.PELVIS);
+                int pHead = pRig.indexOf(ValveBipedBone.HEAD);
+
+                float avgUpY = 0.0f;
+                for (int k = 0; k < 5; k++) {
+                    float t = dur * (k / 5.0f);
+                    ModelPoseResult pose = EmoteRetargeter.retargetFullBody(
+                            player, cfg, clip.emoteRig(), clip.sequence(), t, def);
+                    assertAllMatricesFiniteAndProper(pose.worldBoneMatrices());
+                    assertAllMatricesFiniteAndProper(pose.skinningMatrices());
+                    assertAllBoneLengthsPreserved(player, bindPose, pose, 1.0e-4f);
+
+                    Vector3f pelv = pose.worldBoneMatrices()[pPelvis].getTranslation(new Vector3f());
+                    Vector3f head = pose.worldBoneMatrices()[pHead].getTranslation(new Vector3f());
+                    Vector3f torsoDir = new Vector3f(head).sub(pelv).normalize();
+                    avgUpY += torsoDir.y;
+
+                    assertTrue(Math.hypot(pelv.x, pelv.z) < 0.85f,
+                            "Bounded pelvis XZ on " + id + " / " + player.modelId() + " at t=" + t + ": " + pelv);
+                    float minFootY = minYOfSlots(pRig, pose.worldBoneMatrices(),
+                            ValveBipedBone.L_FOOT, ValveBipedBone.R_FOOT, ValveBipedBone.L_TOE, ValveBipedBone.R_TOE);
+                    float minAllY = minYOfAllMapped(pRig, pose.worldBoneMatrices());
+                    assertTrue(minFootY >= -0.01f, "Grounded feet failed on " + id + ": " + minFootY);
+                    assertTrue(minAllY >= 0.02f - 1.0e-4f, "Safety clamp failed on " + id + ": " + minAllY);
+                }
+                avgUpY /= 5.0f;
+                assertTrue(avgUpY > 0.70f, "Standing dance " + id + " must average upright on "
+                        + player.modelId() + ", got avgUpY=" + avgUpY);
+            }
+        }
+
+        // Exact parity between native ActMod tf2_all_aerobic and repaired wos_uap_tf2_all_aerobic
+        EmoteCatalog.DecodedEmoteClip actAerobic = catalog.loadClip("tf2_all_aerobic", false);
+        EmoteCatalog.DecodedEmoteClip wosAerobic = catalog.loadClip("wos_uap_tf2_all_aerobic", false);
+        assertNotNull(actAerobic);
+        assertNotNull(wosAerobic);
+        ModelAppearanceConfig stdCfg = ModelAppearanceConfig.DEFAULT.withModelId(standardPlayer.modelId());
+        MappedSkeleton stdRig = ValveBipedMapper.mapSkeleton(standardPlayer.bones());
+        float parityDur = Math.min(actAerobic.sequence().durationSeconds(), wosAerobic.sequence().durationSeconds());
+
+        for (int k = 0; k < 5; k++) {
+            float t = parityDur * (k / 5.0f);
+            VanillaEmotePose vpAct = EmoteRetargeter.computeVanillaPlayerPose(
+                    actAerobic.emoteRig(), actAerobic.sequence(), t, actAerobic.definition());
+            VanillaEmotePose vpWos = EmoteRetargeter.computeVanillaPlayerPose(
+                    wosAerobic.emoteRig(), wosAerobic.sequence(), t, wosAerobic.definition());
+            assertVanillaPoseValidAndFinite(vpAct);
+            assertVanillaPoseValidAndFinite(vpWos);
+            assertTrue(vpAct.rootOffsetBlocks().distance(vpWos.rootOffsetBlocks()) < 0.01f);
+            assertTrue(vpAct.pelvisEulerRad().distance(vpWos.pelvisEulerRad()) < 0.01f);
+            assertTrue(vpAct.rightArmEulerRad().distance(vpWos.rightArmEulerRad()) < 0.01f);
+            assertTrue(vpAct.rightLegEulerRad().distance(vpWos.rightLegEulerRad()) < 0.01f);
+
+            ModelPoseResult fbAct = EmoteRetargeter.retargetFullBody(
+                    standardPlayer, stdCfg, actAerobic.emoteRig(), actAerobic.sequence(), t, actAerobic.definition());
+            ModelPoseResult fbWos = EmoteRetargeter.retargetFullBody(
+                    standardPlayer, stdCfg, wosAerobic.emoteRig(), wosAerobic.sequence(), t, wosAerobic.definition());
+            for (ValveBipedBone slot : List.of(ValveBipedBone.PELVIS, ValveBipedBone.HEAD, ValveBipedBone.R_HAND, ValveBipedBone.L_FOOT)) {
+                int idx = stdRig.indexOf(slot);
+                Vector3f pA = fbAct.worldBoneMatrices()[idx].getTranslation(new Vector3f());
+                Vector3f pW = fbWos.worldBoneMatrices()[idx].getTranslation(new Vector3f());
+                assertTrue(pA.distance(pW) < 0.02f, "Parity mismatch for " + slot + " at t=" + t + ": " + pA.distance(pW));
+            }
+        }
+    }
+
     // -------------------------------------------------------------------------
     // Synthetic Model, Sequence & Assertion Helpers
     // -------------------------------------------------------------------------
@@ -550,6 +741,48 @@ class EmoteRetargeterTest {
                 new Vector3f(0.0f, 1.62f, 0.0f),
                 new Vector3f(-0.3f, 0.0f, -0.3f),
                 new Vector3f(0.3f, 1.8f, 0.3f)
+        );
+    }
+
+    private static LoadedSourceModel buildZeroedBindValveBipedRig(String modelId) {
+        List<SourceBone> raw = new ArrayList<>();
+        Vector3f zero = new Vector3f();
+        Quaternionf idQ = new Quaternionf();
+        int pelvis = addBone(raw, "ValveBiped.Bip01_Pelvis", -1, zero, idQ);
+        int spine = addBone(raw, "ValveBiped.Bip01_Spine", pelvis, zero, idQ);
+        int spine1 = addBone(raw, "ValveBiped.Bip01_Spine1", spine, zero, idQ);
+        int spine2 = addBone(raw, "ValveBiped.Bip01_Spine2", spine1, zero, idQ);
+        int spine4 = addBone(raw, "ValveBiped.Bip01_Spine4", spine2, zero, idQ);
+        int neck = addBone(raw, "ValveBiped.Bip01_Neck1", spine4, zero, idQ);
+        addBone(raw, "ValveBiped.Bip01_Head1", neck, zero, idQ);
+
+        int rClav = addBone(raw, "ValveBiped.Bip01_R_Clavicle", spine4, zero, idQ);
+        int rUpper = addBone(raw, "ValveBiped.Bip01_R_UpperArm", rClav, zero, idQ);
+        int rFore = addBone(raw, "ValveBiped.Bip01_R_Forearm", rUpper, zero, idQ);
+        addBone(raw, "ValveBiped.Bip01_R_Hand", rFore, zero, idQ);
+
+        int lClav = addBone(raw, "ValveBiped.Bip01_L_Clavicle", spine4, zero, idQ);
+        int lUpper = addBone(raw, "ValveBiped.Bip01_L_UpperArm", lClav, zero, idQ);
+        int lFore = addBone(raw, "ValveBiped.Bip01_L_Forearm", lUpper, zero, idQ);
+        addBone(raw, "ValveBiped.Bip01_L_Hand", lFore, zero, idQ);
+
+        int rThigh = addBone(raw, "ValveBiped.Bip01_R_Thigh", pelvis, zero, idQ);
+        int rCalf = addBone(raw, "ValveBiped.Bip01_R_Calf", rThigh, zero, idQ);
+        int rFoot = addBone(raw, "ValveBiped.Bip01_R_Foot", rCalf, zero, idQ);
+        addBone(raw, "ValveBiped.Bip01_R_Toe0", rFoot, zero, idQ);
+
+        int lThigh = addBone(raw, "ValveBiped.Bip01_L_Thigh", pelvis, zero, idQ);
+        int lCalf = addBone(raw, "ValveBiped.Bip01_L_Calf", lThigh, zero, idQ);
+        int lFoot = addBone(raw, "ValveBiped.Bip01_L_Foot", lCalf, zero, idQ);
+        addBone(raw, "ValveBiped.Bip01_L_Toe0", lFoot, zero, idQ);
+
+        return new LoadedSourceModel(
+                modelId, modelId, raw, List.of(), List.of(), new int[0][],
+                List.of(), List.of(), List.of(),
+                0.025f, -90.0f,
+                new Vector3f(0.0f, 1.62f, 0.0f),
+                new Vector3f(-0.35f, 0.0f, -0.35f),
+                new Vector3f(0.35f, 1.80f, 0.35f)
         );
     }
 

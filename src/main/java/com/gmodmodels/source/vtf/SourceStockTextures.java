@@ -13,6 +13,7 @@ import java.util.Map;
  * Source Engine utility textures that addons reference without bundling.
  */
 public final class SourceStockTextures {
+    public static final String TRANSPARENT_STOCK_NAME = "stock/transparent";
     private static final Map<String, SourceTextureData> STOCK_TEXTURES;
 
     static {
@@ -51,17 +52,28 @@ public final class SourceStockTextures {
                 "materials/dev/reflectivity_50.vtf"
         );
 
-        SourceTextureData transparent = solidPixel("stock/transparent", 0, 0, 0, 0);
+        SourceTextureData transparent = solidPixel(TRANSPARENT_STOCK_NAME, 0, 0, 0, 0);
         register(map, transparent,
                 "materials/tools/toolsnodraw.vtf",
                 "materials/tools/toolsinvisible.vtf",
-                "materials/engine/invisible.vtf"
+                "materials/engine/invisible.vtf",
+                "materials/particle/warp1_warp.vtf",
+                "materials/particle/warp2_warp.vtf",
+                "materials/particle/warp3_warp.vtf",
+                "materials/particle/warp4_warp.vtf",
+                "materials/particle/warp5_warp.vtf",
+                "materials/models/shadertest/predator.vtf",
+                "materials/models/weapons/v_models/hands/nodraw.vtf"
         );
 
         STOCK_TEXTURES = Collections.unmodifiableMap(map);
     }
 
     private SourceStockTextures() {
+    }
+
+    public static boolean isTransparentStock(@Nullable SourceTextureData data) {
+        return data != null && TRANSPARENT_STOCK_NAME.equals(data.name());
     }
 
     public static @Nullable SourceTextureData resolve(@Nullable String normalizedMaterialPath) {

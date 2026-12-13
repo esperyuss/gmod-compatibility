@@ -1,6 +1,7 @@
 package com.gmodmodels.client.render;
 
 import com.gmodmodels.GModModelsMod;
+import com.gmodmodels.source.model.SourceMaterial;
 import com.gmodmodels.source.model.SourceTextureData;
 import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.platform.NativeImage;
@@ -31,8 +32,10 @@ public final class SourceTextureManager {
     private static final AtomicInteger NEXT_DYNAMIC_ID = new AtomicInteger(1);
 
     private final Map<SourceTextureData, Integer> glTextureCache = new IdentityHashMap<>();
+    private final Map<SourceTextureData, Integer> glClampedTextureCache = new IdentityHashMap<>();
     private final Map<SourceTextureData, ResourceLocation> mcTextureCache = new IdentityHashMap<>();
     private final Map<SourceTextureData, ResourceLocation> mcOpaqueTextureCache = new IdentityHashMap<>();
+    private final Map<SourceMaterial, ResourceLocation> mcEyeTextureCache = new IdentityHashMap<>();
     private final List<ResourceLocation> registeredDynamicLocations = new ArrayList<>();
 
     private int whiteGlId;
@@ -71,6 +74,13 @@ public final class SourceTextureManager {
         return getOrUploadGlTexture(data, false, true);
     }
 
+    public int getOrUploadIrisTexture(@Nullable SourceTextureData data) {
+        if (isInvalid(data)) {
+            return getMissingCheckerGlId();
+        }
+        return getOrUploadGlTexture(data, true, true);
+    }
+
     public ResourceLocation getOrUploadMinecraftBaseTexture(@Nullable SourceTextureData data) {
         return getOrUploadMinecraftBaseTexture(data, false);
     }
@@ -84,8 +94,28 @@ public final class SourceTextureManager {
         if (cached != null) {
             return cached;
         }
-        ResourceLocation loc = uploadDynamicTexture(data, forceOpaqueAlpha ? "tex_opaque" : "tex", forceOpaqueAlpha);
+        ResourceLocation loc = uploadDynamicTexture(data, forceOpaqueAlpha ? "tex_opaque" : "tex", forceOpaqueAlpha, false);
         cache.put(data, loc);
+        return loc;
+    }
+
+    public ResourceLocation getOrUploadMinecraftEyeTexture(SourceMaterial mat) {
+        ResourceLocation cached = mcEyeTextureCache.get(mat);
+        if (cached != null) {
+            return cached;
+        }
+        SourceTextureData iris = mat.irisTexture();
+        if (isInvalid(iris)) {
+            return getOrUploadMinecraftBaseTexture(mat.baseTexture(), true);
+        }
+        ResourceLocation loc;
+        if (mat.isEyeRefractShader() || isInvalid(mat.baseTexture())) {
+            loc = uploadDynamicTexture(iris, "eye_iris", true, true);
+        } else {
+            SourceTextureData composited = Blaze3DMeshUtil.compositeEyesTexture(mat.baseTexture(), iris);
+            loc = uploadDynamicTexture(composited, "eye_comp", true, true);
+        }
+        mcEyeTextureCache.put(mat, loc);
         return loc;
     }
 
@@ -99,14 +129,14 @@ public final class SourceTextureManager {
                     true,
                     true
             );
-            whiteMcLoc = uploadDynamicTexture(white, "fallback_white", true);
+            whiteMcLoc = uploadDynamicTexture(white, "fallback_white", true, true);
         }
         return whiteMcLoc;
     }
 
     public ResourceLocation getMissingCheckerMcLoc() {
         if (missingCheckerMcLoc == null) {
-            missingCheckerMcLoc = uploadDynamicTexture(createMissingCheckerData(), "fallback_missing", true);
+            missingCheckerMcLoc = uploadDynamicTexture(createMissingCheckerData(), "fallback_missing", true, false);
         }
         return missingCheckerMcLoc;
     }
@@ -162,6 +192,12 @@ public final class SourceTextureManager {
             }
         }
         glTextureCache.clear();
+        for (int texId : glClampedTextureCache.values()) {
+            if (texId != 0) {
+                GL11.glDeleteTextures(texId);
+            }
+        }
+        glClampedTextureCache.clear();
 
         deleteIfValid(whiteGlId);
         whiteGlId = 0;
@@ -182,19 +218,21 @@ public final class SourceTextureManager {
         registeredDynamicLocations.clear();
         mcTextureCache.clear();
         mcOpaqueTextureCache.clear();
+        mcEyeTextureCache.clear();
         whiteMcLoc = null;
         missingCheckerMcLoc = null;
     }
 
     private int getOrUploadGlTexture(SourceTextureData data, boolean mipmap, boolean forceClamp) {
-        Integer existing = glTextureCache.get(data);
+        Map<SourceTextureData, Integer> targetCache = forceClamp ? glClampedTextureCache : glTextureCache;
+        Integer existing = targetCache.get(data);
         if (existing != null && existing != 0) {
             return existing;
         }
         boolean clampS = forceClamp || data.clampS();
         boolean clampT = forceClamp || data.clampT();
         int id = uploadRawRgba(data.width(), data.height(), data.rgbaBytes(), clampS, clampT, mipmap, false);
-        glTextureCache.put(data, id);
+        targetCache.put(data, id);
         return id;
     }
 
@@ -265,7 +303,12 @@ public final class SourceTextureManager {
         return texId;
     }
 
-    private ResourceLocation uploadDynamicTexture(SourceTextureData data, String prefix, boolean forceOpaqueAlpha) {
+    private ResourceLocation uploadDynamicTexture(
+            SourceTextureData data,
+            String prefix,
+            boolean forceOpaqueAlpha,
+            boolean forceClamp
+    ) {
         int width = data.width();
         int height = data.height();
         byte[] rgba = data.rgbaBytes();
@@ -299,8 +342,10 @@ public final class SourceTextureManager {
         int texId = dynamicTexture.getId();
         GlStateManager._bindTexture(texId);
         GL11.glBindTexture(GL11.GL_TEXTURE_2D, texId);
-        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, data.clampS() ? GL12.GL_CLAMP_TO_EDGE : GL11.GL_REPEAT);
-        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, data.clampT() ? GL12.GL_CLAMP_TO_EDGE : GL11.GL_REPEAT);
+        boolean clampS = forceClamp || data.clampS();
+        boolean clampT = forceClamp || data.clampT();
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, clampS ? GL12.GL_CLAMP_TO_EDGE : GL11.GL_REPEAT);
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, clampT ? GL12.GL_CLAMP_TO_EDGE : GL11.GL_REPEAT);
 
         GlStateManager._bindTexture(prevTex);
         GL11.glBindTexture(GL11.GL_TEXTURE_2D, prevTex);

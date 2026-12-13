@@ -2,19 +2,27 @@ package com.gmodmodels.common.item;
 
 import com.gmodmodels.api.GModWeaponConfig;
 import com.gmodmodels.api.ISourceModelManager;
+import com.gmodmodels.api.SourceModelMetadata;
 import com.gmodmodels.api.SourceModelRegistry;
+import com.gmodmodels.api.SourceSequenceEvent;
+import com.gmodmodels.api.SourceSequenceMeta;
 import com.gmodmodels.api.WeaponAnimSlot;
 import com.gmodmodels.client.api.GModClientBridgeRegistry;
 import com.gmodmodels.client.api.IGModClientBridge;
+import com.gmodmodels.common.entity.GModProjectileEntity;
 import com.gmodmodels.common.network.ModNetworking;
 import com.gmodmodels.common.registry.ModDataComponents;
+import com.gmodmodels.common.registry.ModEntities;
 import com.gmodmodels.common.registry.ModItems;
 import com.gmodmodels.common.weapon.GModWeaponCombatEvents;
+import com.gmodmodels.common.weapon.WeaponClassifier;
 import com.gmodmodels.common.weapon.WeaponLuaHints;
+import com.gmodmodels.common.weapon.WeaponProjectileSpec;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.chat.Component;
+import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.tags.BlockTags;
@@ -25,11 +33,8 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.ai.attributes.AttributeModifier;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.player.Player;
-import net.minecraft.world.entity.projectile.AbstractArrow;
-import net.minecraft.world.entity.projectile.Arrow;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.Items;
 import net.minecraft.world.item.TooltipFlag;
 import net.minecraft.world.item.UseAnim;
 import net.minecraft.world.item.component.ItemAttributeModifiers;
@@ -215,31 +220,94 @@ public class GModWeaponItem extends Item {
 
         InteractionHand hand = entity.getUsedItemHand();
         long gameTick = level.getGameTime();
-        double baseDamage = GModWeaponCombatEvents.computeArrowBaseDamage(config.rangedDamage(), RAPID_ARROW_SPEED);
+        ISourceModelManager manager = SourceModelRegistry.get();
+        WeaponProjectileSpec spec = WeaponProjectileSpec.resolve(manager, config.modelId(), config.worldModelId());
+        float perProjDamage = spec.perProjectileDamage(config.rangedDamage());
+        boolean hasAddonSound = hasAddonFiringSound(manager, config.modelId(), config.worldModelId());
 
         for (int i = 0; i < shots; i++) {
             if (!GModWeaponCombatEvents.tryConsumeRapidFireSlot(entity.getUUID(), gameTick, config.fireRateRps())) {
                 break;
             }
-            Arrow arrow = new Arrow(level, entity, new ItemStack(Items.ARROW), stack.copy());
-            arrow.shootFromRotation(entity, entity.getXRot(), entity.getYRot(), 0.0f, RAPID_ARROW_SPEED, RAPID_ARROW_INACCURACY);
-            arrow.setBaseDamage(baseDamage);
-            arrow.pickup = AbstractArrow.Pickup.CREATIVE_ONLY;
-            arrow.addTag(RAPID_ARROW_TAG);
-            level.addFreshEntity(arrow);
+            for (int p = 0; p < spec.pelletCount(); p++) {
+                GModProjectileEntity proj = new GModProjectileEntity(ModEntities.GMOD_PROJECTILE.get(), level);
+                proj.setOwner(entity);
+                proj.configure(spec, perProjDamage);
+                proj.launchFrom(entity, hand, spec.speed(), spec.spreadDeg());
+                level.addFreshEntity(proj);
+            }
 
-            level.playSound(
-                    null,
-                    entity.getX(),
-                    entity.getY(),
-                    entity.getZ(),
-                    SoundEvents.ARROW_SHOOT,
-                    SoundSource.PLAYERS,
-                    0.85f,
-                    0.95f + level.getRandom().nextFloat() * 0.2f
-            );
+            if (!hasAddonSound) {
+                playFallbackFiringSound(level, entity, spec.kind());
+            }
             ModNetworking.broadcastWeaponAnim(entity, hand, WeaponAnimSlot.PRIMARY_ATTACK, "");
         }
+    }
+
+    private static void playFallbackFiringSound(
+            Level level,
+            LivingEntity entity,
+            WeaponProjectileSpec.ProjectileKind kind
+    ) {
+        SoundEvent sound = switch (kind) {
+            case ROCKET -> SoundEvents.FIREWORK_ROCKET_LAUNCH;
+            case GRENADE -> SoundEvents.FIRECHARGE_USE;
+            case BOLT -> SoundEvents.CROSSBOW_SHOOT;
+            case ENERGY -> SoundEvents.TRIDENT_THROW.value();
+            default -> SoundEvents.FIREWORK_ROCKET_BLAST;
+        };
+        float volume = switch (kind) {
+            case ROCKET, GRENADE -> 0.90f;
+            case SHOTGUN_PELLET -> 0.70f;
+            default -> 0.55f;
+        };
+        float pitch = switch (kind) {
+            case ROCKET, GRENADE -> 0.90f + level.getRandom().nextFloat() * 0.15f;
+            case BOLT, ENERGY -> 1.05f + level.getRandom().nextFloat() * 0.15f;
+            case HEAVY_BULLET, SHOTGUN_PELLET -> 1.15f + level.getRandom().nextFloat() * 0.15f;
+            default -> 1.60f + level.getRandom().nextFloat() * 0.20f;
+        };
+        level.playSound(null, entity.getX(), entity.getY(), entity.getZ(), sound, SoundSource.PLAYERS, volume, pitch);
+    }
+
+    private static boolean hasAddonFiringSound(
+            @Nullable ISourceModelManager manager,
+            @Nullable String modelId,
+            @Nullable String worldModelId
+    ) {
+        if (manager == null || modelId == null || modelId.isBlank()) {
+            return false;
+        }
+        WeaponLuaHints hints = manager.getWeaponLuaHints(modelId, worldModelId);
+        if (hints != null) {
+            if (!hints.tfa().primarySound().isBlank()
+                    && !WeaponClassifier.resolveSoundPaths(manager, modelId, worldModelId, hints.tfa().primarySound()).isEmpty()) {
+                return true;
+            }
+            for (String emitted : hints.emittedSounds()) {
+                String low = emitted.toLowerCase(Locale.ROOT);
+                if ((low.contains("fire") || low.contains("shoot") || low.contains("shot")
+                        || low.contains("gunshot") || low.contains("blast") || low.contains("launch"))
+                        && !WeaponClassifier.resolveSoundPaths(manager, modelId, worldModelId, emitted).isEmpty()) {
+                    return true;
+                }
+            }
+        }
+        SourceModelMetadata meta = manager.getMetadata(modelId);
+        if (meta != null) {
+            for (SourceSequenceMeta seq : meta.sequences()) {
+                String nameLower = seq.name().toLowerCase(Locale.ROOT);
+                if (nameLower.contains("fire") || nameLower.contains("shoot") || nameLower.contains("attack")) {
+                    for (SourceSequenceEvent ev : seq.events()) {
+                        if (ev.isSoundEvent()
+                                && !WeaponClassifier.resolveSoundPaths(manager, modelId, worldModelId, ev.options()).isEmpty()) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     @Override
@@ -306,10 +374,10 @@ public class GModWeaponItem extends Item {
                     "Hold Right-click: Block (70%%) | N: Lunge"
             ).withStyle(ChatFormatting.DARK_GRAY));
         } else {
-            tooltip.add(Component.translatableWithFallback(
-                    "tooltip.gmodmodels.weapon.mode.ranged",
-                    "Mode: Ranged (Rapid Arrows)"
-            ).withStyle(ChatFormatting.GOLD));
+            WeaponProjectileSpec spec = WeaponProjectileSpec.resolve(
+                    SourceModelRegistry.get(), config.modelId(), config.worldModelId());
+            tooltip.add(Component.literal("Mode: Ranged (" + spec.shortDisplayName() + ")")
+                    .withStyle(ChatFormatting.GOLD));
             tooltip.add(Component.translatableWithFallback(
                     "tooltip.gmodmodels.weapon.ranged_stats",
                     "Damage: %s | Fire Rate: %s/s",
@@ -318,7 +386,7 @@ public class GModWeaponItem extends Item {
             ).withStyle(ChatFormatting.GRAY));
             tooltip.add(Component.translatableWithFallback(
                     "tooltip.gmodmodels.weapon.ranged_controls",
-                    "Hold Right-click: Continuous rapid-fire arrows"
+                    "Hold Right-click: Continuous rapid-fire"
             ).withStyle(ChatFormatting.DARK_GRAY));
         }
 

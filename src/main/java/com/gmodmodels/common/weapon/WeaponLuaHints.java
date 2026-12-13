@@ -45,28 +45,104 @@ public record WeaponLuaHints(
         String swepBase,
         Map<String, List<String>> soundScripts,
         List<String> emittedSounds,
-        TfaSwepData tfa
+        TfaSwepData tfa,
+        ProjectileLuaMeta projectile
 ) {
     private static final int MAX_BASE_INHERIT_DEPTH = 6;
+
+    /**
+     * Parsed primary projectile &amp; ammunition metadata from SWEP Lua files
+     * (covering Far Cry, TFA Base, M9K, CW 2.0, ARC9, and stock Garry's Mod SWEPs).
+     */
+    public record ProjectileLuaMeta(
+            boolean hasProjectileBasedFlag,
+            boolean projectileBased,
+            String projectileEntity,
+            String projectileModel,
+            String primaryAmmoCustom,
+            int primaryNumShots,
+            float primarySpread,
+            float projectileRadius,
+            float projectileForce
+    ) {
+        public static final ProjectileLuaMeta EMPTY =
+                new ProjectileLuaMeta(false, false, "", "", "", 0, 0.0f, 0.0f, 0.0f);
+
+        public ProjectileLuaMeta {
+            projectileEntity = cleanLuaIdentifier(projectileEntity);
+            projectileModel = cleanLuaModelPath(projectileModel);
+            primaryAmmoCustom = cleanLuaIdentifier(primaryAmmoCustom);
+            primaryNumShots = Math.max(0, Math.min(16, primaryNumShots));
+            primarySpread = Float.isFinite(primarySpread) && primarySpread > 0.0f ? primarySpread : 0.0f;
+            projectileRadius = Float.isFinite(projectileRadius) && projectileRadius > 0.0f ? projectileRadius : 0.0f;
+            projectileForce = Float.isFinite(projectileForce) && projectileForce > 0.0f ? projectileForce : 0.0f;
+        }
+
+        public ProjectileLuaMeta inheritFrom(@Nullable ProjectileLuaMeta parent) {
+            if (parent == null) {
+                return this;
+            }
+            boolean mergedHasFlag = this.hasProjectileBasedFlag || parent.hasProjectileBasedFlag;
+            boolean mergedBased = this.hasProjectileBasedFlag ? this.projectileBased : parent.projectileBased;
+            return new ProjectileLuaMeta(
+                    mergedHasFlag,
+                    mergedBased,
+                    !this.projectileEntity.isEmpty() ? this.projectileEntity : parent.projectileEntity,
+                    !this.projectileModel.isEmpty() ? this.projectileModel : parent.projectileModel,
+                    !this.primaryAmmoCustom.isEmpty() ? this.primaryAmmoCustom : parent.primaryAmmoCustom,
+                    this.primaryNumShots > 0 ? this.primaryNumShots : parent.primaryNumShots,
+                    this.primarySpread > 0.0f ? this.primarySpread : parent.primarySpread,
+                    this.projectileRadius > 0.0f ? this.projectileRadius : parent.projectileRadius,
+                    this.projectileForce > 0.0f ? this.projectileForce : parent.projectileForce
+            );
+        }
+
+        private static String cleanLuaIdentifier(@Nullable String raw) {
+            if (raw == null || raw.isBlank()) {
+                return "";
+            }
+            String norm = raw.trim().toLowerCase(Locale.ROOT);
+            return ("none".equals(norm) || "nil".equals(norm)) ? "" : norm;
+        }
+
+        private static String cleanLuaModelPath(@Nullable String raw) {
+            if (raw == null || raw.isBlank()) {
+                return "";
+            }
+            String trimmed = raw.trim();
+            if ("none".equalsIgnoreCase(trimmed) || "nil".equalsIgnoreCase(trimmed)) {
+                return "";
+            }
+            return SourceVfs.normalize(trimmed);
+        }
+    }
 
     public static final WeaponLuaHints EMPTY = new WeaponLuaHints(
             "", "", "", "", 0.0f, "", false,
             0, "", 0.0f, 0.0f, 0.0f, false, 0.0f,
             false, false, false, "",
-            Map.of(), List.of(), TfaSwepData.EMPTY
+            Map.of(), List.of(), TfaSwepData.EMPTY, ProjectileLuaMeta.EMPTY
     );
 
     private static final Pattern STR_PRINT_NAME = Pattern.compile("\\bSWEP\\.PrintName\\s*=\\s*[\"']([^\"']*)[\"']", Pattern.CASE_INSENSITIVE);
-    private static final Pattern STR_VIEW_MODEL = Pattern.compile("\\bSWEP\\.ViewModel\\s*=\\s*[\"']([^\"']*)[\"']", Pattern.CASE_INSENSITIVE);
-    private static final Pattern STR_WORLD_MODEL = Pattern.compile("\\bSWEP\\.WorldModel\\s*=\\s*[\"']([^\"']*)[\"']", Pattern.CASE_INSENSITIVE);
+    private static final Pattern STR_VIEW_MODEL = Pattern.compile("\\bSWEP\\.ViewModel\\s*=\\s*(?:Model\\s*\\(\\s*)?[\"']([^\"']*)[\"'](?:\\s*\\))?", Pattern.CASE_INSENSITIVE);
+    private static final Pattern STR_WORLD_MODEL = Pattern.compile("\\bSWEP\\.WorldModel\\s*=\\s*(?:Model\\s*\\(\\s*)?[\"']([^\"']*)[\"'](?:\\s*\\))?", Pattern.CASE_INSENSITIVE);
     private static final Pattern STR_BASE = Pattern.compile("\\bSWEP\\.Base\\s*=\\s*[\"']([^\"']*)[\"']", Pattern.CASE_INSENSITIVE);
     private static final Pattern STR_DEFINE_BASECLASS = Pattern.compile("\\bDEFINE_BASECLASS\\s*\\(\\s*[\"']([^\"']+)[\"']\\s*\\)", Pattern.CASE_INSENSITIVE);
     private static final Pattern STR_HOLD_TYPE_PROP = Pattern.compile("\\bSWEP\\.(?:HoldType|DefaultHoldType)\\s*=\\s*[\"']([^\"']*)[\"']", Pattern.CASE_INSENSITIVE);
     private static final Pattern STR_HOLD_TYPE_CALL = Pattern.compile("SetHoldType\\s*\\(\\s*[\"']([^\"']*)[\"']\\s*\\)", Pattern.CASE_INSENSITIVE);
     private static final Pattern STR_PRIMARY_AMMO = Pattern.compile("\\b(?:SWEP\\.)?Primary\\.Ammo\\s*=\\s*[\"']([^\"']*)[\"']", Pattern.CASE_INSENSITIVE);
+    private static final Pattern STR_PRIMARY_AMMO_CUSTOM = Pattern.compile("\\b(?:SWEP\\.)?Primary\\.AmmoCustom\\s*=\\s*[\"']([^\"']*)[\"']", Pattern.CASE_INSENSITIVE);
+    private static final Pattern BOOL_OR_NUM_PROJECTILE_BASED = Pattern.compile("\\b(?:SWEP\\.)?Primary\\.ProjectileBased\\s*=\\s*(0|1|true|false)\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern STR_PROJECTILE_MODEL = Pattern.compile("\\bSWEP\\.(?:Primary\\.)?ProjectileModel\\s*=\\s*(?:Model\\s*\\(\\s*)?[\"']([^\"']*)[\"'](?:\\s*\\))?", Pattern.CASE_INSENSITIVE);
+    private static final Pattern STR_PROJECTILE_ENTITY = Pattern.compile("\\bSWEP\\.(?:Primary\\.Projectile|ProjectileEntity|ProjectileName)\\s*=\\s*[\"']([^\"']*)[\"']", Pattern.CASE_INSENSITIVE);
 
     private static final Pattern NUM_VM_FOV = Pattern.compile("\\bSWEP\\.ViewModelFOV\\s*=\\s*(-?\\d+(?:\\.\\d+)?)", Pattern.CASE_INSENSITIVE);
     private static final Pattern NUM_CLIP_SIZE = Pattern.compile("\\b(?:SWEP\\.)?Primary\\.ClipSize\\s*=\\s*(-?\\d+)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern NUM_NUM_SHOTS = Pattern.compile("\\b(?:SWEP\\.)?Primary\\.(?:NumShots|NumberofShots)\\s*=\\s*(-?\\d+)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern NUM_PRIMARY_SPREAD = Pattern.compile("\\b(?:SWEP\\.)?Primary\\.(?:Spread|Cone)\\s*=\\s*(-?\\d+(?:\\.\\d+)?)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern NUM_PROJECTILE_RADIUS = Pattern.compile("\\bSWEP\\.(?:Primary\\.)?ProjectileRadius\\s*=\\s*(-?\\d+(?:\\.\\d+)?)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern NUM_PROJECTILE_FORCE = Pattern.compile("\\bSWEP\\.(?:Primary\\.)?(?:ProjectileVelocity|ProjectileForce)\\s*=\\s*(-?\\d+(?:\\.\\d+)?)", Pattern.CASE_INSENSITIVE);
     private static final Pattern NUM_PRIMARY_DAMAGE = Pattern.compile("\\b(?:SWEP\\.)?Primary\\.Damage\\s*=\\s*(-?\\d+(?:\\.\\d+)?)", Pattern.CASE_INSENSITIVE);
     private static final Pattern NUM_PRIMARY_DELAY = Pattern.compile("\\b(?:SWEP\\.)?Primary\\.Delay\\s*=\\s*(-?\\d+(?:\\.\\d+)?)", Pattern.CASE_INSENSITIVE);
     private static final Pattern NUM_PRIMARY_RPM = Pattern.compile("\\b(?:SWEP\\.)?Primary\\.RPM\\s*=\\s*(-?\\d+(?:\\.\\d+)?)", Pattern.CASE_INSENSITIVE);
@@ -108,10 +184,46 @@ public record WeaponLuaHints(
         soundScripts = immutableSoundMap(soundScripts);
         emittedSounds = emittedSounds != null ? List.copyOf(emittedSounds) : List.of();
         tfa = tfa != null ? tfa : TfaSwepData.EMPTY;
+        projectile = projectile != null ? projectile : ProjectileLuaMeta.EMPTY;
     }
 
     /**
-     * Backwards-compatible 20-arg constructor defaulting {@link #tfa()} to {@link TfaSwepData#EMPTY}.
+     * Backwards-compatible 21-arg constructor defaulting {@link #projectile()} to {@link ProjectileLuaMeta#EMPTY}.
+     */
+    public WeaponLuaHints(
+            String luaPath,
+            String printName,
+            String viewModel,
+            String worldModel,
+            float viewModelFov,
+            String holdType,
+            boolean useHands,
+            int primaryClipSize,
+            String primaryAmmo,
+            float primaryDamage,
+            float primaryDelay,
+            float primaryRpm,
+            boolean primaryAutomatic,
+            float hitDistance,
+            boolean usesMeleeDamageType,
+            boolean usesTraceHull,
+            boolean usesFireBullets,
+            String swepBase,
+            Map<String, List<String>> soundScripts,
+            List<String> emittedSounds,
+            TfaSwepData tfa
+    ) {
+        this(
+                luaPath, printName, viewModel, worldModel, viewModelFov, holdType, useHands,
+                primaryClipSize, primaryAmmo, primaryDamage, primaryDelay, primaryRpm,
+                primaryAutomatic, hitDistance, usesMeleeDamageType, usesTraceHull,
+                usesFireBullets, swepBase, soundScripts, emittedSounds, tfa, ProjectileLuaMeta.EMPTY
+        );
+    }
+
+    /**
+     * Backwards-compatible 20-arg constructor defaulting {@link #tfa()} to {@link TfaSwepData#EMPTY}
+     * and {@link #projectile()} to {@link ProjectileLuaMeta#EMPTY}.
      */
     public WeaponLuaHints(
             String luaPath,
@@ -150,6 +262,7 @@ public record WeaponLuaHints(
                 || !worldModel.isBlank()
                 || !holdType.isBlank()
                 || !soundScripts.isEmpty()
+                || (projectile != null && !projectile.projectileModel().isEmpty())
                 || (tfa != null && (tfa.isTfa() || tfa.isMeleeFlag()
                 || !tfa.meleeAttacks().isEmpty() || !tfa.vElements().isEmpty() || !tfa.wElements().isEmpty()));
     }
@@ -187,9 +300,19 @@ public record WeaponLuaHints(
             holdType = matchGroup1(STR_HOLD_TYPE_CALL, stripped, "");
         }
         String primaryAmmo = matchGroup1(STR_PRIMARY_AMMO, stripped, "");
+        String primaryAmmoCustom = matchGroup1(STR_PRIMARY_AMMO_CUSTOM, stripped, "");
+        String rawProjBased = matchGroup1(BOOL_OR_NUM_PROJECTILE_BASED, stripped, "");
+        boolean hasProjBasedFlag = !rawProjBased.isEmpty();
+        boolean projBased = "1".equals(rawProjBased) || "true".equalsIgnoreCase(rawProjBased);
+        String projectileModel = matchGroup1(STR_PROJECTILE_MODEL, stripped, "");
+        String projectileEntity = matchGroup1(STR_PROJECTILE_ENTITY, stripped, "");
 
         float viewModelFov = parseFloatMatch(NUM_VM_FOV, stripped, 0.0f);
         int primaryClipSize = parseIntMatch(NUM_CLIP_SIZE, stripped, 0);
+        int primaryNumShots = parseIntMatch(NUM_NUM_SHOTS, stripped, 0);
+        float primarySpread = parseFloatMatch(NUM_PRIMARY_SPREAD, stripped, 0.0f);
+        float projectileRadius = parseFloatMatch(NUM_PROJECTILE_RADIUS, stripped, 0.0f);
+        float projectileForce = parseFloatMatch(NUM_PROJECTILE_FORCE, stripped, 0.0f);
         float primaryDamage = parseFloatMatch(NUM_PRIMARY_DAMAGE, stripped, 0.0f);
         float primaryDelay = parseFloatMatch(NUM_PRIMARY_DELAY, stripped, 0.0f);
         float primaryRpm = parseFloatMatch(NUM_PRIMARY_RPM, stripped, 0.0f);
@@ -251,6 +374,18 @@ public record WeaponLuaHints(
             addAudioFileIfDirect(emittedSet, ev.soundName());
         }
 
+        ProjectileLuaMeta projectileMeta = new ProjectileLuaMeta(
+                hasProjBasedFlag,
+                projBased,
+                projectileEntity,
+                projectileModel,
+                primaryAmmoCustom,
+                primaryNumShots,
+                primarySpread,
+                projectileRadius,
+                projectileForce
+        );
+
         return new WeaponLuaHints(
                 luaPath != null ? SourceVfs.normalize(luaPath) : "",
                 printName,
@@ -272,7 +407,8 @@ public record WeaponLuaHints(
                 swepBase,
                 soundScripts,
                 List.copyOf(emittedSet),
-                tfa
+                tfa,
+                projectileMeta
         );
     }
 
@@ -407,7 +543,8 @@ public record WeaponLuaHints(
                 bestMatch.swepBase(),
                 mergedSounds,
                 bestMatch.emittedSounds(),
-                bestMatch.tfa()
+                bestMatch.tfa(),
+                bestMatch.projectile()
         );
     }
 
@@ -489,7 +626,7 @@ public record WeaponLuaHints(
                             builtin.isMeleeFlag() ? "none" : "",
                             0.0f, 0.0f, 0.0f, false, 0.0f,
                             builtin.isMeleeFlag(), false, false,
-                            baseName, Map.of(), List.of(), builtin
+                            baseName, Map.of(), List.of(), builtin, ProjectileLuaMeta.EMPTY
                     );
                 }
             }
@@ -533,6 +670,7 @@ public record WeaponLuaHints(
 
         Set<String> mergedEmitted = new LinkedHashSet<>(parent.emittedSounds());
         mergedEmitted.addAll(child.emittedSounds());
+        ProjectileLuaMeta mergedProj = child.projectile().inheritFrom(parent.projectile());
 
         return applyTfaImplicitDefaults(new WeaponLuaHints(
                 child.luaPath(),
@@ -555,7 +693,8 @@ public record WeaponLuaHints(
                 child.swepBase(),
                 mergedScripts,
                 List.copyOf(mergedEmitted),
-                mergedTfa
+                mergedTfa,
+                mergedProj
         ));
     }
 
@@ -581,7 +720,7 @@ public record WeaponLuaHints(
                 clip, ammo, hints.primaryDamage(), hints.primaryDelay(), hints.primaryRpm(),
                 hints.primaryAutomatic(), hints.hitDistance(), hints.usesMeleeDamageType(),
                 hints.usesTraceHull(), hints.usesFireBullets(), hints.swepBase(),
-                hints.soundScripts(), hints.emittedSounds(), tfa
+                hints.soundScripts(), hints.emittedSounds(), tfa, hints.projectile()
         );
     }
 
@@ -776,7 +915,7 @@ public record WeaponLuaHints(
         return -1;
     }
 
-    private static String stripLuaComments(String src) {
+    static String stripLuaComments(String src) {
         StringBuilder out = new StringBuilder(src.length());
         int n = src.length();
         char quote = 0;

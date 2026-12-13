@@ -3,6 +3,8 @@ package com.gmodmodels.source.model;
 import org.jetbrains.annotations.Nullable;
 import org.joml.Vector3f;
 
+import java.util.Locale;
+
 /**
  * Immutable Source Engine VMT material definition and resolved texture data.
  */
@@ -10,6 +12,7 @@ public record SourceMaterial(
         String name,
         String shaderName,
         @Nullable SourceTextureData baseTexture,
+        @Nullable SourceTextureData irisTexture,
         @Nullable SourceTextureData bumpMap,
         @Nullable SourceTextureData phongExponentTexture,
         @Nullable SourceTextureData lightwarpTexture,
@@ -36,7 +39,8 @@ public record SourceMaterial(
         Vector3f color2,
         boolean blendTintByBaseAlpha,
         boolean hasPlayerColorProxy,
-        float alpha
+        float alpha,
+        boolean noDraw
 ) {
     public SourceMaterial {
         name = name != null ? name : "";
@@ -52,6 +56,24 @@ public record SourceMaterial(
                 || shaderName.equalsIgnoreCase("UnlitTwoTexture");
     }
 
+    public boolean isEyesShader() {
+        String lower = shaderName.trim().toLowerCase(Locale.ROOT);
+        return lower.equals("eyes") || lower.startsWith("eyes_");
+    }
+
+    public boolean isEyeRefractShader() {
+        String lower = shaderName.trim().toLowerCase(Locale.ROOT);
+        return lower.equals("eyerefract") || lower.startsWith("eyerefract_");
+    }
+
+    public boolean isEyeShader() {
+        return isEyesShader() || isEyeRefractShader();
+    }
+
+    public boolean isInvisible() {
+        return noDraw || alpha <= 0.001f;
+    }
+
     public static Builder builder(String name) {
         return new Builder(name);
     }
@@ -63,6 +85,7 @@ public record SourceMaterial(
         private final String name;
         private String shaderName = "VertexLitGeneric";
         private @Nullable SourceTextureData baseTexture;
+        private @Nullable SourceTextureData irisTexture;
         private @Nullable SourceTextureData bumpMap;
         private @Nullable SourceTextureData phongExponentTexture;
         private @Nullable SourceTextureData lightwarpTexture;
@@ -90,6 +113,7 @@ public record SourceMaterial(
         private boolean blendTintByBaseAlpha;
         private boolean hasPlayerColorProxy;
         private float alpha = 1.0f;
+        private boolean noDraw;
 
         private Builder(String name) {
             this.name = name != null ? name : "";
@@ -102,6 +126,11 @@ public record SourceMaterial(
 
         public Builder baseTexture(@Nullable SourceTextureData baseTexture) {
             this.baseTexture = baseTexture;
+            return this;
+        }
+
+        public Builder irisTexture(@Nullable SourceTextureData irisTexture) {
+            this.irisTexture = irisTexture;
             return this;
         }
 
@@ -240,11 +269,17 @@ public record SourceMaterial(
             return this;
         }
 
+        public Builder noDraw(boolean noDraw) {
+            this.noDraw = noDraw;
+            return this;
+        }
+
         public SourceMaterial build() {
             return new SourceMaterial(
                     name,
                     shaderName,
                     baseTexture,
+                    irisTexture,
                     bumpMap,
                     phongExponentTexture,
                     lightwarpTexture,
@@ -271,7 +306,8 @@ public record SourceMaterial(
                     color2,
                     blendTintByBaseAlpha,
                     hasPlayerColorProxy,
-                    alpha
+                    alpha,
+                    noDraw
             );
         }
     }

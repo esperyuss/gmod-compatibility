@@ -385,6 +385,13 @@ public final class GModClientInputEvents {
                 }
                 return renderer.createFigureRenderer(ctx);
             });
+            event.registerEntityRenderer(ModEntities.GMOD_PROJECTILE.get(), ctx -> {
+                IClientModelRenderer renderer = ClientRendererRegistry.get();
+                if (renderer == null) {
+                    throw new IllegalStateException("ClientRendererRegistry has not been initialized");
+                }
+                return renderer.createProjectileRenderer(ctx);
+            });
         }
 
         @SubscribeEvent

@@ -1,5 +1,6 @@
 package com.gmodmodels.client.render;
 
+import com.gmodmodels.animation.FirstPersonWeaponArms;
 import com.gmodmodels.animation.SourceHandAttachmentResolver;
 import com.gmodmodels.animation.WeaponAnimPlaybackState;
 import com.gmodmodels.animation.WeaponArmRetargeter;
@@ -19,6 +20,7 @@ import com.gmodmodels.common.weapon.WeaponLuaHints;
 import com.gmodmodels.source.model.LoadedSourceModel;
 import com.gmodmodels.source.model.SourceBodyPart;
 import com.gmodmodels.source.model.SourceBone;
+import com.gmodmodels.source.model.SourceMaterial;
 import com.gmodmodels.source.model.SourceMesh;
 import com.gmodmodels.source.model.SourceSequence;
 import com.mojang.blaze3d.vertex.PoseStack;
@@ -35,6 +37,7 @@ import org.joml.Matrix4f;
 import org.joml.Quaternionf;
 import org.joml.Vector3f;
 
+import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -54,7 +57,6 @@ public final class GModWeaponRenderer {
      * behind Minecraft's 0.05m near clip plane even for close c_arms forearms).
      */
     private static final float VIEWMODEL_DEPTH_SCALE = 0.45f;
-    private static final int BAKED_ARM_VERTEX_THRESHOLD = 12;
 
     private GModWeaponRenderer() {
     }
@@ -182,26 +184,27 @@ public final class GModWeaponRenderer {
         }
 
         ModelPoseResult currentPose = basePlayerPose;
+        float playerYawOffsetDeg = playerConfig.yawOffsetDeg();
         if (rightCfg != null && leftCfg != null) {
             currentPose = retargetSingleWeaponHand(
                     manager, player, rightHandType, true, false,
-                    rightCfg, playerModel, currentPose, headYawDeg, headPitchDeg, playerTotalScale, inShadowPass
+                    rightCfg, playerModel, currentPose, headYawDeg, headPitchDeg, playerTotalScale, playerYawOffsetDeg, inShadowPass
             );
             currentPose = retargetSingleWeaponHand(
                     manager, player, leftHandType, false, false,
-                    leftCfg, playerModel, currentPose, headYawDeg, headPitchDeg, playerTotalScale, inShadowPass
+                    leftCfg, playerModel, currentPose, headYawDeg, headPitchDeg, playerTotalScale, playerYawOffsetDeg, inShadowPass
             );
         } else if (rightCfg != null) {
             boolean allowOffArm = (leftItem == null || leftItem.isEmpty());
             currentPose = retargetSingleWeaponHand(
                     manager, player, rightHandType, true, allowOffArm,
-                    rightCfg, playerModel, currentPose, headYawDeg, headPitchDeg, playerTotalScale, inShadowPass
+                    rightCfg, playerModel, currentPose, headYawDeg, headPitchDeg, playerTotalScale, playerYawOffsetDeg, inShadowPass
             );
         } else {
             boolean allowOffArm = (rightItem == null || rightItem.isEmpty());
             currentPose = retargetSingleWeaponHand(
                     manager, player, leftHandType, false, allowOffArm,
-                    leftCfg, playerModel, currentPose, headYawDeg, headPitchDeg, playerTotalScale, inShadowPass
+                    leftCfg, playerModel, currentPose, headYawDeg, headPitchDeg, playerTotalScale, playerYawOffsetDeg, inShadowPass
             );
         }
         return currentPose;
@@ -219,6 +222,7 @@ public final class GModWeaponRenderer {
             float headYawDeg,
             float headPitchDeg,
             float playerTotalScale,
+            float playerYawOffsetDeg,
             boolean inShadowPass
     ) {
         LoadedSourceModel weaponModel = manager.getOrLoad(weaponConfig.modelId());
@@ -245,7 +249,9 @@ public final class GModWeaponRenderer {
                 allowOffArm,
                 headYawDeg,
                 headPitchDeg,
-                playerTotalScale
+                playerTotalScale,
+                playerYawOffsetDeg,
+                weaponConfig.isRanged()
         );
     }
 
@@ -517,10 +523,15 @@ public final class GModWeaponRenderer {
         poseStack.mulPose(Axis.YP.rotationDegrees(90.0f));
 
         if (tfa.showWorldModel()) {
+            FirstPersonWeaponArms.BakedArmMask thirdPersonArmMask =
+                    (weaponConfig.worldModelId().isBlank() || worldModel.modelId().equals(weaponConfig.modelId()))
+                            ? FirstPersonWeaponArms.analyzeBakedArms(worldModel, weaponConfig.skin(), weaponConfig.bodygroups())
+                            : null;
             renderer.renderPreEvaluatedWorldModel(
                     worldModel,
                     weaponAppearance,
                     bindPose,
+                    thirdPersonArmMask,
                     poseStack,
                     bufferSource,
                     packedLight,
@@ -596,11 +607,32 @@ public final class GModWeaponRenderer {
             batchSource.endBatch();
         }
 
+        ModelAppearanceConfig equippedPlayerConfig = null;
+        LoadedSourceModel equippedPlayerModel = null;
+        FirstPersonWeaponArms.BakedArmMask bakedArmMask = null;
+        if (allowFirstPersonArms) {
+            IGModClientBridge bridge = GModClientBridgeRegistry.get();
+            if (bridge != null) {
+                ModelAppearanceConfig candidateConfig = bridge.getPlayerAppearance(player);
+                if (candidateConfig != null && candidateConfig.isActive()) {
+                    LoadedSourceModel candidateModel = manager.getOrLoad(candidateConfig.modelId());
+                    if (candidateModel != null && !candidateModel.bones().isEmpty()) {
+                        equippedPlayerConfig = candidateConfig;
+                        equippedPlayerModel = candidateModel;
+                        bakedArmMask = FirstPersonWeaponArms.analyzeBakedArms(
+                                weaponModel, weaponConfig.skin(), weaponConfig.bodygroups()
+                        );
+                    }
+                }
+            }
+        }
+
         if (tfa.showViewModel()) {
             renderer.renderPreEvaluatedWorldModel(
                     weaponModel,
                     weaponAppearance,
                     weaponPose,
+                    bakedArmMask,
                     poseStack,
                     bufferSource,
                     packedLight,
@@ -612,31 +644,43 @@ public final class GModWeaponRenderer {
 
         List<TfaSwepData.AttachedElement> vElems = tfa.renderableVElements();
         if (!vElems.isEmpty()) {
-            renderTfaAttachedElements(
-                    renderer,
-                    manager,
-                    weaponModel,
-                    weaponPose.worldBoneMatrices(),
-                    vElems,
-                    weaponAppearance,
-                    false,
-                    poseStack,
-                    bufferSource,
-                    packedLight,
-                    OverlayTexture.NO_OVERLAY,
-                    partialTick
-            );
+            List<TfaSwepData.AttachedElement> filteredElems = vElems;
+            if (equippedPlayerModel != null) {
+                filteredElems = new ArrayList<>(vElems.size());
+                for (TfaSwepData.AttachedElement el : vElems) {
+                    if (!FirstPersonWeaponArms.isHandsElementModelPath(el.modelPath())) {
+                        filteredElems.add(el);
+                    }
+                }
+            }
+            if (!filteredElems.isEmpty()) {
+                renderTfaAttachedElements(
+                        renderer,
+                        manager,
+                        weaponModel,
+                        weaponPose.worldBoneMatrices(),
+                        filteredElems,
+                        weaponAppearance,
+                        false,
+                        poseStack,
+                        bufferSource,
+                        packedLight,
+                        OverlayTexture.NO_OVERLAY,
+                        partialTick
+                );
+            }
         }
 
-        if (allowFirstPersonArms) {
-            renderBoneMergedCArmsIfApplicable(
+        if (allowFirstPersonArms && equippedPlayerModel != null) {
+            renderEquippedPlayerArmsForViewmodel(
                     renderer,
-                    manager,
-                    player,
                     arm,
+                    equippedPlayerModel,
+                    equippedPlayerConfig,
                     weaponModel,
                     weaponConfig,
                     weaponPose,
+                    bakedArmMask,
                     poseStack,
                     bufferSource,
                     packedLight,
@@ -699,41 +743,26 @@ public final class GModWeaponRenderer {
         return true;
     }
 
-    private static void renderBoneMergedCArmsIfApplicable(
+    private static void renderEquippedPlayerArmsForViewmodel(
             SourceModelRenderer renderer,
-            ISourceModelManager manager,
-            Player player,
             HumanoidArm activeArm,
+            LoadedSourceModel playerModel,
+            ModelAppearanceConfig playerConfig,
             LoadedSourceModel weaponModel,
             GModWeaponConfig weaponConfig,
             ModelPoseResult weaponPose,
+            @Nullable FirstPersonWeaponArms.BakedArmMask bakedArmMask,
             PoseStack poseStack,
             MultiBufferSource bufferSource,
             int packedLight,
             float partialTick
     ) {
-        IGModClientBridge bridge = GModClientBridgeRegistry.get();
-        if (bridge == null) {
-            return;
-        }
-        ModelAppearanceConfig playerConfig = bridge.getPlayerAppearance(player);
-        if (playerConfig == null || !playerConfig.isActive()) {
-            return;
-        }
-        LoadedSourceModel playerModel = manager.getOrLoad(playerConfig.modelId());
-        if (playerModel == null || playerModel.bones().isEmpty()) {
-            return;
-        }
         Matrix4f[] weaponWorldBones = weaponPose.worldBoneMatrices();
         if (weaponWorldBones.length == 0 || weaponModel.bones().isEmpty()) {
             return;
         }
 
-        // Skip bone-merging if this legacy v_ model already embeds baked-in hand/arm geometry
-        if (hasBakedArmMeshes(weaponModel, weaponConfig.bodygroups())) {
-            return;
-        }
-
+        // Tier 1: Exact ValveBiped / Bip01 bone-merging (c_arms & ValveBiped-rigged viewmodels)
         Map<String, Integer> weaponExactLookup = new HashMap<>(weaponModel.bones().size() * 2);
         Map<String, Integer> weaponShortLookup = new HashMap<>(weaponModel.bones().size() * 2);
         for (int i = 0; i < weaponModel.bones().size() && i < weaponWorldBones.length; i++) {
@@ -741,8 +770,10 @@ public final class GModWeaponRenderer {
                 continue;
             }
             String lower = weaponModel.bones().get(i).name().toLowerCase(Locale.ROOT);
-            weaponExactLookup.putIfAbsent(lower, i);
-            weaponShortLookup.putIfAbsent(stripValveBipedPrefix(lower), i);
+            if (lower.startsWith("valvebiped.") || lower.startsWith("bip01_")) {
+                weaponExactLookup.putIfAbsent(lower, i);
+                weaponShortLookup.putIfAbsent(stripValveBipedPrefix(lower), i);
+            }
         }
 
         BitSet playerRightArm = SourceHandAttachmentResolver.collectArmBoneIndices(playerModel, true);
@@ -750,44 +781,59 @@ public final class GModWeaponRenderer {
 
         boolean matchedRight = hasMatchedHandOrForearm(playerModel, playerRightArm, weaponExactLookup, weaponShortLookup);
         boolean matchedLeft = hasMatchedHandOrForearm(playerModel, playerLeftArm, weaponExactLookup, weaponShortLookup);
-        if (!matchedRight && !matchedLeft) {
-            return;
+        if (matchedRight || matchedLeft) {
+            BitSet includedBones = new BitSet();
+            if (matchedRight) {
+                includedBones.or(playerRightArm);
+            }
+            if (matchedLeft) {
+                includedBones.or(playerLeftArm);
+            }
+            if (!includedBones.isEmpty()) {
+                Matrix4f viewmodelBasis = WeaponAnimPlaybackState.computeViewmodelBasis(weaponConfig.viewmodelScale());
+                ModelPoseResult mergedPose = buildBoneMergedPose(
+                        playerModel,
+                        weaponWorldBones,
+                        weaponExactLookup,
+                        weaponShortLookup,
+                        viewmodelBasis
+                );
+                renderer.renderPreEvaluatedArmSubset(
+                        playerModel,
+                        playerConfig,
+                        mergedPose,
+                        includedBones,
+                        poseStack,
+                        bufferSource,
+                        packedLight,
+                        partialTick
+                );
+                return;
+            }
         }
 
-        BitSet includedBones = new BitSet();
-        if (matchedRight && matchedLeft) {
-            includedBones.or(playerRightArm);
-            includedBones.or(playerLeftArm);
-        } else if (matchedRight) {
-            includedBones.or(playerRightArm);
-        } else if (matchedLeft) {
-            includedBones.or(playerLeftArm);
-        } else {
-            includedBones.or(activeArm == HumanoidArm.RIGHT ? playerRightArm : playerLeftArm);
-        }
-        if (includedBones.isEmpty()) {
-            return;
-        }
-
-        Matrix4f viewmodelBasis = WeaponAnimPlaybackState.computeViewmodelBasis(weaponConfig.viewmodelScale());
-        ModelPoseResult mergedPose = buildBoneMergedPose(
+        // Tier 2: Geometric first-person arm retargeting (legacy v_ weapons such as Far Cry, CS:S, UE4, etc.)
+        FirstPersonWeaponArms.GeometricArmPoseResult geoPose = FirstPersonWeaponArms.buildGeometricFirstPersonArmPose(
                 playerModel,
-                weaponWorldBones,
-                weaponExactLookup,
-                weaponShortLookup,
-                viewmodelBasis
+                weaponModel,
+                weaponPose,
+                weaponConfig.skin(),
+                weaponConfig.bodygroups(),
+                bakedArmMask,
+                weaponConfig.viewmodelScale()
         );
-
-        renderer.renderPreEvaluatedArmSubset(
-                playerModel,
-                playerConfig,
-                mergedPose,
-                includedBones,
-                poseStack,
-                bufferSource,
-                packedLight,
-                partialTick
-        );
+        if (geoPose != null && !geoPose.includedBones().isEmpty()) {
+            renderer.renderPreEvaluatedArmSubset(
+                    playerModel,
+                    playerConfig,
+                    geoPose.pose(),
+                    geoPose.includedBones(),
+                    poseStack,
+                    bufferSource,
+                    packedLight,
+                    partialTick
+            );
+        }
     }
 
     private static ModelPoseResult buildBoneMergedPose(
@@ -1120,16 +1166,6 @@ public final class GModWeaponRenderer {
             }
         }
         return false;
-    }
-
-    private static boolean hasBakedArmMeshes(LoadedSourceModel weaponModel, Map<String, Integer> bodygroups) {
-        BitSet weaponArmBones = SourceHandAttachmentResolver.collectArmBoneIndices(weaponModel, true);
-        weaponArmBones.or(SourceHandAttachmentResolver.collectArmBoneIndices(weaponModel, false));
-        if (weaponArmBones.isEmpty()) {
-            return false;
-        }
-        List<SourceMesh> activeMeshes = weaponModel.collectActiveMeshes(bodygroups);
-        return countSkinnedVertices(activeMeshes, weaponArmBones) >= BAKED_ARM_VERTEX_THRESHOLD;
     }
 
     private static BitSet collectBoneSubtree(List<SourceBone> bones, int rootIdx) {

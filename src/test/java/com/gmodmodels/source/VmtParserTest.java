@@ -241,4 +241,185 @@ class VmtParserTest {
         assertEquals("materials/models/peturbed_cat/kitty/canny.vtf", mat.baseTexture().name());
         assertTrue(mat.phong());
     }
+
+    @Test
+    void parsesRefractNoDrawAlphaZeroAndTransparentStockAsInvisible() {
+        // 1. Pure HL2 Refract shader (particle/warp1_warp.vmt: normal/dudv distortion, no $basetexture)
+        String refractWarpVmt = """
+                "Refract"
+                {
+                    "<dx90"
+                    {
+                        "$fallbackmaterial" "particle\\warp1_dx8"
+                    }
+                    "$normalmap" "particle/warp1_normal"
+                    "$dudvmap" "particle/warp1_dudv"
+                    "$refractamount" "-.03"
+                    "$vertexalpha" "1"
+                    "$vertexcolor" "1"
+                    "$translucent" "1"
+                }
+                """;
+        SourceMaterial warpMat = VmtParser.parseMaterial(
+                "materials/particle/warp1_warp.vmt",
+                refractWarpVmt,
+                null,
+                path -> path.contains("warp1_normal") || path.contains("warp1_dudv")
+                        ? new SourceTextureData(path, 1, 1, new byte[]{(byte) 128, (byte) 128, -1, -1}, false, false)
+                        : null
+        );
+        assertTrue(warpMat.noDraw(), "Pure distortion Refract without $basetexture/$refracttinttexture must be marked noDraw");
+        assertTrue(warpMat.isInvisible());
+
+        // 2. Refract with $refracttinttexture remains visible and translucent
+        String tintedRefractVmt = """
+                "Refract"
+                {
+                    "$refracttinttexture" "models/glass/tint"
+                    "$refracttint" "{128 255 200}"
+                }
+                """;
+        SourceMaterial tintedMat = VmtParser.parseMaterial(
+                "tinted_refract",
+                tintedRefractVmt,
+                null,
+                path -> new SourceTextureData(path, 1, 1, new byte[]{-1, -1, -1, -1}, false, false)
+        );
+        assertFalse(tintedMat.noDraw());
+        assertFalse(tintedMat.isInvisible());
+        assertTrue(tintedMat.translucent());
+        assertNotNull(tintedMat.baseTexture());
+        assertEquals("models/glass/tint", tintedMat.baseTexture().name());
+        assertEquals(128.0f / 255.0f, tintedMat.color2().x, 1e-3f);
+
+        // 3. EyeRefract must NEVER match Refract invisible rule
+        String eyeVmt = """
+                "EyeRefract"
+                {
+                    "$iris" "models/char/eye"
+                }
+                """;
+        SourceMaterial eyeMat = VmtParser.parseMaterial("eye", eyeVmt, null, path -> null);
+        assertFalse(eyeMat.noDraw());
+        assertFalse(eyeMat.isInvisible());
+
+        // 4. Explicit $no_draw, $nodraw, $alpha 0, and stock/transparent paths
+        SourceMaterial noDrawMat = VmtParser.parseMaterial("nodraw1", "\"VertexLitGeneric\" { \"$no_draw\" 1 }", null, null);
+        assertTrue(noDrawMat.noDraw());
+        assertTrue(noDrawMat.isInvisible());
+
+        SourceMaterial nodrawMat2 = VmtParser.parseMaterial("nodraw2", "\"VertexLitGeneric\" { \"$nodraw\" 1 }", null, null);
+        assertTrue(nodrawMat2.noDraw());
+        assertTrue(nodrawMat2.isInvisible());
+
+        SourceMaterial zeroAlphaMat = VmtParser.parseMaterial(
+                "zero_alpha",
+                "\"VertexLitGeneric\" { \"$basetexture\" \"models/foo/bar\" \"$alpha\" \"0\" }",
+                null,
+                path -> new SourceTextureData(path, 1, 1, new byte[]{-1, -1, -1, -1}, false, false)
+        );
+        assertTrue(zeroAlphaMat.noDraw());
+        assertTrue(zeroAlphaMat.isInvisible());
+
+        SourceMaterial stockWarpMat = VmtParser.parseMaterial(
+                "stock_warp",
+                "\"VertexLitGeneric\" { \"$basetexture\" \"particle/warp1_warp\" }",
+                null,
+                SourceStockTextures::resolve
+        );
+        assertTrue(stockWarpMat.noDraw());
+        assertTrue(stockWarpMat.isInvisible());
+
+        // 5. Genuine missing non-stock texture must still show missing-texture checkerboard (not invisible)
+        SourceMaterial missingTexMat = VmtParser.parseMaterial(
+                "missing",
+                "\"VertexLitGeneric\" { \"$basetexture\" \"models/missing/tex\" }",
+                null,
+                path -> null
+        );
+        assertFalse(missingTexMat.noDraw());
+        assertFalse(missingTexMat.isInvisible());
+    }
+
+    @Test
+    void parsesEyesAndEyeRefractWithSeparateIrisTexture() {
+        String eyesVmt = """
+                "Eyes"
+                {
+                    "$basetexture" "models/sonic_redux/shared/eye"
+                    "$iris" "models/sonic_redux/shared/green_pupil"
+                    "$halflambert" "1"
+                }
+                """;
+        SourceMaterial eyesMat = VmtParser.parseMaterial(
+                "sonic_eye_l",
+                eyesVmt,
+                null,
+                path -> new SourceTextureData(path, 1, 1, new byte[]{-1, -1, -1, -1}, false, false)
+        );
+        assertTrue(eyesMat.isEyesShader());
+        assertFalse(eyesMat.isEyeRefractShader());
+        assertTrue(eyesMat.isEyeShader());
+        assertNotNull(eyesMat.baseTexture());
+        assertNotNull(eyesMat.irisTexture());
+        assertEquals("models/sonic_redux/shared/eye", eyesMat.baseTexture().name());
+        assertEquals("models/sonic_redux/shared/green_pupil", eyesMat.irisTexture().name());
+
+        String eyesIrisOnlyVmt = """
+                "Eyes"
+                {
+                    "$iris" "models/custom/iris_only"
+                }
+                """;
+        SourceMaterial irisOnlyMat = VmtParser.parseMaterial(
+                "iris_only",
+                eyesIrisOnlyVmt,
+                null,
+                path -> new SourceTextureData(path, 1, 1, new byte[]{-1, -1, -1, -1}, false, false)
+        );
+        assertTrue(irisOnlyMat.isEyesShader());
+        assertNull(irisOnlyMat.baseTexture());
+        assertNotNull(irisOnlyMat.irisTexture());
+        assertEquals("models/custom/iris_only", irisOnlyMat.irisTexture().name());
+
+        String eyeRefractVmt = """
+                "EyeRefract"
+                {
+                    "$Iris" "models/MadagascarPenguins/eye"
+                    "$halflambert" "1"
+                }
+                """;
+        SourceMaterial eyeRefractMat = VmtParser.parseMaterial(
+                "eyeball_l",
+                eyeRefractVmt,
+                null,
+                path -> new SourceTextureData(path, 1, 1, new byte[]{-1, -1, -1, 3}, true, true)
+        );
+        assertFalse(eyeRefractMat.isEyesShader());
+        assertTrue(eyeRefractMat.isEyeRefractShader());
+        assertTrue(eyeRefractMat.isEyeShader());
+        assertNotNull(eyeRefractMat.baseTexture());
+        assertNotNull(eyeRefractMat.irisTexture());
+        assertSame(eyeRefractMat.baseTexture(), eyeRefractMat.irisTexture());
+
+        String eyesDx9Vmt = """
+                "Eyes"
+                {
+                    "$basetexture" "models/char/sclera"
+                    "Eyes_DX9"
+                    {
+                        "$iris" "models/char/iris_dx9"
+                    }
+                }
+                """;
+        SourceMaterial eyesDx9Mat = VmtParser.parseMaterial(
+                "eyes_dx9",
+                eyesDx9Vmt,
+                null,
+                path -> new SourceTextureData(path, 1, 1, new byte[]{-1, -1, -1, -1}, false, false)
+        );
+        assertNotNull(eyesDx9Mat.baseTexture());
+        assertNotNull(eyesDx9Mat.irisTexture());
+        assertEquals("models/char/iris_dx9", eyesDx9Mat.irisTexture().name());
+    }
 }

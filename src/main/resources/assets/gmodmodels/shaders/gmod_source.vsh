@@ -12,12 +12,18 @@ uniform mat4 uProjection;
 uniform mat3 uNormalMatrix;
 uniform sampler2D uBoneTex;
 uniform int uBoneCount;
+uniform int uUseIrisProj;
+uniform vec4 uIrisProjU;
+uniform vec4 uIrisProjV;
+uniform vec4 uIrisProjFwd;
 
 out vec3 vViewPos;
 out vec3 vNormal;
 out vec3 vTangent;
 out vec3 vBitangent;
 out vec2 vUV;
+out vec2 vIrisUV;
+out float vIrisFront;
 out float vFogDist;
 
 mat4 fetchBoneMatrix(int boneId) {
@@ -98,5 +104,13 @@ void main() {
     vBitangent = normalize(cross(vNormal, vTangent)) * handedness;
 
     vUV = aUV;
+    if (uUseIrisProj != 0) {
+        vec4 bindPos = vec4(aPos, 1.0);
+        vIrisUV = vec2(dot(bindPos, uIrisProjU), dot(bindPos, uIrisProjV));
+        vIrisFront = dot(bindPos, uIrisProjFwd);
+    } else {
+        vIrisUV = aUV;
+        vIrisFront = 1.0;
+    }
     gl_Position = uProjection * viewPos4;
 }

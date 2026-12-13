@@ -3,6 +3,7 @@ package com.gmodmodels.source.mdl;
 import com.gmodmodels.api.SourceModelMetadata;
 import com.gmodmodels.api.SourceSequenceEvent;
 import com.gmodmodels.api.SourceSequenceMeta;
+import com.gmodmodels.source.model.CanonicalValveBipedBind;
 import com.gmodmodels.source.model.JiggleBoneParams;
 import com.gmodmodels.source.model.LoadedSourceModel;
 import com.gmodmodels.source.model.SourceAttachment;
@@ -45,6 +46,8 @@ public final class MdlParser {
     private static final int BODYPART_STRIDE = 16;
     private static final int MODEL_STRIDE = 148;
     private static final int MESH_STRIDE = 116;
+    private static final int EYEBALL_STRIDE = 172;
+    public static final int STUDIO_MESH_MATERIALTYPE_EYEBALL = 1;
     private static final int FLEX_STRIDE = 60;
     private static final int MODELGROUP_STRIDE = 8;
     private static final int ANIMBLOCK_STRIDE = 8;
@@ -94,10 +97,25 @@ public final class MdlParser {
     ) {
     }
 
+    public record MdlEyeball(
+            String name,
+            int bone,
+            Vector3f origin,
+            float zOffset,
+            float radius,
+            Vector3f up,
+            Vector3f forward,
+            int texture,
+            float irisScale
+    ) {
+    }
+
     public record MdlMesh(
             int materialIndex,
             int numVertices,
             int vertexOffset,
+            int materialType,
+            int materialParam,
             List<MdlFlex> flexes
     ) {
     }
@@ -107,7 +125,8 @@ public final class MdlParser {
             int numVertices,
             int vertexBaseIndex,
             int tangentBaseIndex,
-            List<MdlMesh> meshes
+            List<MdlMesh> meshes,
+            List<MdlEyeball> eyeballs
     ) {
     }
 
@@ -426,9 +445,33 @@ public final class MdlParser {
                 int numVertices = buf.getInt(mOff + 80);
                 int vertexByteOffset = buf.getInt(mOff + 84);
                 int tangentByteOffset = buf.getInt(mOff + 88);
+                int numEyeballs = buf.getInt(mOff + 100);
+                int eyeballIndex = buf.getInt(mOff + 104);
 
                 int vertexBaseIndex = vertexByteOffset / 48;
                 int tangentBaseIndex = tangentByteOffset / 16;
+
+                List<MdlEyeball> eyeballs = new ArrayList<>(Math.max(0, numEyeballs));
+                if (numEyeballs > 0 && eyeballIndex != 0) {
+                    for (int ebIdx = 0; ebIdx < numEyeballs; ebIdx++) {
+                        int ebOff = mOff + eyeballIndex + ebIdx * EYEBALL_STRIDE;
+                        if (ebOff < 0 || ebOff + EYEBALL_STRIDE > bytes.length) {
+                            break;
+                        }
+                        String ebName = readRelativeCString(bytes, buf, ebOff, ebOff);
+                        int ebBone = buf.getInt(ebOff + 4);
+                        Vector3f ebOrg = readVec3(buf, ebOff + 8);
+                        float ebZOffset = buf.getFloat(ebOff + 20);
+                        float ebRadius = buf.getFloat(ebOff + 24);
+                        Vector3f ebUp = readVec3(buf, ebOff + 28);
+                        Vector3f ebForward = readVec3(buf, ebOff + 40);
+                        int ebTexture = buf.getInt(ebOff + 52);
+                        float ebIrisScale = buf.getFloat(ebOff + 60);
+                        eyeballs.add(new MdlEyeball(
+                                ebName, ebBone, ebOrg, ebZOffset, ebRadius, ebUp, ebForward, ebTexture, ebIrisScale
+                        ));
+                    }
+                }
 
                 List<MdlMesh> meshes = new ArrayList<>(Math.max(0, numMeshes));
                 for (int meshIdx = 0; meshIdx < numMeshes; meshIdx++) {
@@ -441,12 +484,14 @@ public final class MdlParser {
                     int meshVertOffset = buf.getInt(meshOff + 12);
                     int numFlexes = buf.getInt(meshOff + 16);
                     int flexIndex = buf.getInt(meshOff + 20);
+                    int materialType = buf.getInt(meshOff + 24);
+                    int materialParam = buf.getInt(meshOff + 28);
 
                     List<MdlFlex> meshFlexes = parseMeshFlexes(
                             bytes, buf, meshOff + flexIndex, numFlexes, flexDescNames, fixedPointScale);
-                    meshes.add(new MdlMesh(material, meshNumVerts, meshVertOffset, meshFlexes));
+                    meshes.add(new MdlMesh(material, meshNumVerts, meshVertOffset, materialType, materialParam, meshFlexes));
                 }
-                models.add(new MdlModel(mName, numVertices, vertexBaseIndex, tangentBaseIndex, meshes));
+                models.add(new MdlModel(mName, numVertices, vertexBaseIndex, tangentBaseIndex, meshes, eyeballs));
             }
             bodyParts.add(new MdlBodyPart(bpName, base, models));
         }
@@ -786,7 +831,7 @@ public final class MdlParser {
      * so retargeting can operate without requiring {@code .vvd}/{@code .vtx} mesh files.
      */
     public static LoadedSourceModel buildAnimationOnlyRig(String modelId, AnimationMdlIndex index) {
-        List<SourceBone> bones = index.bones();
+        List<SourceBone> bones = CanonicalValveBipedBind.repairBonesIfDegenerate(index.bones());
         float recommendedScale = computeAnimRigScale(bones, index.hullMin(), index.hullMax());
         float rootYawOffsetDeg = detectAnimRigYawOffsetDeg(bones);
 

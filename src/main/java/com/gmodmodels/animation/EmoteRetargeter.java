@@ -5,6 +5,7 @@ import com.gmodmodels.animation.ValveBipedMapper.ValveBipedBone;
 import com.gmodmodels.api.EmoteDefinition;
 import com.gmodmodels.api.ModelAppearanceConfig;
 import com.gmodmodels.api.ModelPoseResult;
+import com.gmodmodels.source.model.CanonicalValveBipedBind;
 import com.gmodmodels.source.model.LoadedSourceModel;
 import com.gmodmodels.source.model.SourceBone;
 import com.gmodmodels.source.model.SourceBoneKeyframe;
@@ -245,6 +246,7 @@ public final class EmoteRetargeter {
             );
         }
 
+        emoteRig = CanonicalValveBipedBind.repairRigIfDegenerate(emoteRig);
         List<SourceBone> eBones = emoteRig.bones();
         int eCount = eBones.size();
         MappedSkeleton eRig = ValveBipedMapper.mapSkeleton(eBones);
@@ -483,6 +485,7 @@ public final class EmoteRetargeter {
             return computeProceduralVanillaPose(elapsedSeconds, def);
         }
 
+        emoteRig = CanonicalValveBipedBind.repairRigIfDegenerate(emoteRig);
         List<SourceBone> eBones = emoteRig.bones();
         int eCount = eBones.size();
         MappedSkeleton eRig = ValveBipedMapper.mapSkeleton(eBones);

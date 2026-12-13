@@ -14,7 +14,7 @@ import org.lwjgl.opengl.GL30;
  * before custom GL33 rendering and restores both on {@link #close()}.
  */
 public final class GlStateGuard implements AutoCloseable {
-    public static final int TRACKED_TEXTURE_UNITS = 6; // units 0..5
+    public static final int TRACKED_TEXTURE_UNITS = 7; // units 0..6
 
     private final GlStateBackup blazeBackup = new GlStateBackup();
 

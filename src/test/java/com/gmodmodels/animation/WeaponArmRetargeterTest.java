@@ -13,6 +13,7 @@ import com.gmodmodels.source.model.LoadedSourceModel;
 import com.gmodmodels.source.model.SourceBodyPart;
 import com.gmodmodels.source.model.SourceBone;
 import com.gmodmodels.source.model.SourceBoneKeyframe;
+import com.gmodmodels.source.model.SourceMaterial;
 import com.gmodmodels.source.model.SourceMesh;
 import com.gmodmodels.source.model.SourceSequence;
 import com.gmodmodels.source.model.SourceSubModel;
@@ -699,6 +700,286 @@ class WeaponArmRetargeterTest {
                 new float[]{1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1},
                 new float[]{0, 0, 1, 0, 0, 1},
                 new int[]{skinnedBoneId, 0, 0, 0, skinnedBoneId, 0, 0, 0, skinnedBoneId, 0, 0, 0},
+                new float[]{1f, 0, 0, 0, 1f, 0, 0, 0, 1f, 0, 0, 0},
+                new int[]{0, 1, 2},
+                List.of()
+        );
+        SourceBodyPart part = new SourceBodyPart("body", 1, List.of(new SourceSubModel("ref", List.of(mesh))));
+
+        return new LoadedSourceModel(
+                id, id, finalized, List.of(part), List.of(), new int[0][],
+                List.of(), seqs, List.of(), 0.0254f, 0.0f,
+                new Vector3f(), new Vector3f(), new Vector3f()
+        );
+    }
+
+    @Test
+    void leafProxyUe4StyleViewmodelRetargetsBothArmsAndFingersInThirdPerson() {
+        LoadedSourceModel player = buildSyntheticPlayerModel("test/puro_like", 11.0f, 9.5f, false);
+        LoadedSourceModel vm = buildSyntheticUe4Viewmodel("test/c_battlebat_like", true);
+
+        assertTrue(WeaponArmRetargeter.hasRetargetableArms(vm),
+                "Leaf-proxy ValveBiped c_arms viewmodel must be recognized as retargetable");
+        assertFalse(WeaponArmRetargeter.hasBakedArmMeshes(vm));
+
+        WeaponAnimPlaybackState playback = new WeaponAnimPlaybackState();
+        playback.bind(vm, null);
+
+        playback.playSequence("idle", false);
+        advanceInSteps(playback, vm, null, 0.2f);
+        WeaponAnimPlaybackState.SourcePose idleSrc = playback.evaluateSourcePose(vm);
+
+        playback.playSequence("swing1", false);
+        advanceInSteps(playback, vm, null, 0.25f);
+        WeaponAnimPlaybackState.SourcePose swingSrc = playback.evaluateSourcePose(vm);
+
+        ModelPoseResult basePose = evaluateBindPlayerPose(player);
+        ModelPoseResult idlePose = WeaponArmRetargeter.applyThirdPersonWeaponArms(
+                player, basePose, vm, idleSrc, true, true, 0.0f, 0.0f, player.recommendedScale());
+        ModelPoseResult swingPose = WeaponArmRetargeter.applyThirdPersonWeaponArms(
+                player, basePose, vm, swingSrc, true, true, 0.0f, 0.0f, player.recommendedScale());
+
+        assertAllMatricesFiniteAndProper(idlePose.worldBoneMatrices());
+        assertAllMatricesFiniteAndProper(swingPose.worldBoneMatrices());
+        assertLimbLengthsPreserved(player, basePose, idlePose, 1.0e-3f);
+        assertLimbLengthsPreserved(player, basePose, swingPose, 1.0e-3f);
+
+        MappedSkeleton pRig = ValveBipedMapper.mapSkeleton(player.bones());
+        int rHand = pRig.indexOf(ValveBipedBone.R_HAND);
+        int lHand = pRig.indexOf(ValveBipedBone.L_HAND);
+        int rFinger2 = findBoneIndex(player, "ValveBiped.Bip01_R_Finger2");
+        int lFinger2 = findBoneIndex(player, "ValveBiped.Bip01_L_Finger2");
+        assertTrue(rHand >= 0 && lHand >= 0 && rFinger2 >= 0 && lFinger2 >= 0);
+
+        float rHandMove = boneDistance(new Matrix4f[]{idlePose.worldBoneMatrices()[rHand], swingPose.worldBoneMatrices()[rHand]}, 0, 1);
+        float lHandMove = boneDistance(new Matrix4f[]{idlePose.worldBoneMatrices()[lHand], swingPose.worldBoneMatrices()[lHand]}, 0, 1);
+        assertTrue(rHandMove > 0.05f, "Right hand must follow live swing1 c_arms motion, moved " + rHandMove);
+        assertTrue(lHandMove > 0.05f, "Left hand must follow live swing1 c_arms motion, moved " + lHandMove);
+
+        // Compare finger orientation relative to parent hand across idle vs swing1
+        Quaternionf rIdleFingerRel = new Matrix3f(idlePose.worldBoneMatrices()[rHand]).invert()
+                .mul(new Matrix3f(idlePose.worldBoneMatrices()[rFinger2])).getNormalizedRotation(new Quaternionf());
+        Quaternionf rSwingFingerRel = new Matrix3f(swingPose.worldBoneMatrices()[rHand]).invert()
+                .mul(new Matrix3f(swingPose.worldBoneMatrices()[rFinger2])).getNormalizedRotation(new Quaternionf());
+        float fingerDot = Math.abs(rIdleFingerRel.dot(rSwingFingerRel));
+        assertTrue(fingerDot < 0.99f, "Finger proxy curling must retarget onto player fingers (dot=" + fingerDot + ")");
+
+        ModelPoseResult wpIdle = WeaponArmRetargeter.buildThirdPersonAnimatedWeaponPose(
+                vm, idleSrc, player, idlePose, true, 0.0f, 0.0f, 1.0f, player.recommendedScale());
+        ModelPoseResult wpSwing = WeaponArmRetargeter.buildThirdPersonAnimatedWeaponPose(
+                vm, swingSrc, player, swingPose, true, 0.0f, 0.0f, 1.0f, player.recommendedScale());
+        assertNotNull(wpIdle);
+        assertNotNull(wpSwing);
+        assertAllMatricesFiniteAndProper(wpIdle.worldBoneMatrices());
+        assertAllMatricesFiniteAndProper(wpSwing.worldBoneMatrices());
+
+        // Vanilla Steve/Alex arm retargeting must also animate both arms dynamically
+        WeaponArmRetargeter.VanillaArmsPose vanillaIdle = WeaponArmRetargeter.computeVanillaArmsPose(
+                vm, idleSrc, true, true, 0.0f);
+        WeaponArmRetargeter.VanillaArmsPose vanillaSwing = WeaponArmRetargeter.computeVanillaArmsPose(
+                vm, swingSrc, true, true, 0.0f);
+        assertTrue(vanillaIdle.primaryArm().valid() && vanillaIdle.secondaryArm().valid());
+        assertTrue(vanillaSwing.primaryArm().valid() && vanillaSwing.secondaryArm().valid());
+        assertTrue(evaluateModelPartArmDir(vanillaIdle.primaryArm()).distance(evaluateModelPartArmDir(vanillaSwing.primaryArm())) > 0.05f);
+        assertTrue(evaluateModelPartArmDir(vanillaIdle.secondaryArm()).distance(evaluateModelPartArmDir(vanillaSwing.secondaryArm())) > 0.05f);
+    }
+
+    @Test
+    void siblingLeafProxiesUnderSharedRootAreRejected() {
+        List<SourceBone> bones = new ArrayList<>();
+        int root = addBone(bones, "root", -1, new Vector3f(), new Quaternionf());
+        addBone(bones, "ValveBiped.Bip01_L_UpperArm", root, new Vector3f(), new Quaternionf());
+        addBone(bones, "ValveBiped.Bip01_L_Forearm", root, new Vector3f(), new Quaternionf());
+        addBone(bones, "ValveBiped.Bip01_L_Hand", root, new Vector3f(), new Quaternionf());
+        addBone(bones, "ValveBiped.Bip01_R_UpperArm", root, new Vector3f(), new Quaternionf());
+        addBone(bones, "ValveBiped.Bip01_R_Forearm", root, new Vector3f(), new Quaternionf());
+        addBone(bones, "ValveBiped.Bip01_R_Hand", root, new Vector3f(), new Quaternionf());
+
+        LoadedSourceModel broken = new LoadedSourceModel(
+                "test/broken_sibling_proxies", "Broken", finalizePoseToBone(bones), List.of(), List.of(),
+                new int[0][], List.of(), List.of(), List.of(), 0.0254f, 0.0f,
+                new Vector3f(), new Vector3f(), new Vector3f()
+        );
+        assertFalse(WeaponArmRetargeter.hasRetargetableArms(broken));
+    }
+
+    @Test
+    void pureUe4ArmViewmodelWithoutValveBipedProxiesRetargetsCleanly() {
+        LoadedSourceModel player = buildSyntheticPlayerModel("test/player_ue4", 11.0f, 9.5f, false);
+        LoadedSourceModel vm = buildSyntheticUe4Viewmodel("test/ue4_only", false);
+
+        assertTrue(WeaponArmRetargeter.hasRetargetableArms(vm),
+                "UE4 Mannequin arm rig without ValveBiped proxies must still retarget");
+        WeaponAnimPlaybackState playback = new WeaponAnimPlaybackState();
+        playback.bind(vm, null);
+        playback.playSequence("swing1", false);
+        advanceInSteps(playback, vm, null, 0.5f);
+
+        ModelPoseResult base = evaluateBindPlayerPose(player);
+        ModelPoseResult retargeted = WeaponArmRetargeter.applyThirdPersonWeaponArms(
+                player, base, vm, playback.evaluateSourcePose(vm),
+                true, true, 0.0f, 0.0f, player.recommendedScale());
+        assertAllMatricesFiniteAndProper(retargeted.worldBoneMatrices());
+        assertLimbLengthsPreserved(player, base, retargeted, 1.0e-3f);
+    }
+
+    @Test
+    void invisibleNoDrawArmMeshDoesNotCountAsBakedArms() {
+        LoadedSourceModel player = buildSyntheticPlayerModel("test/player_c_arms", 11.0f, 9.5f, false);
+        ModelPoseResult playerBase = evaluateBindPlayerPose(player);
+
+        List<SourceBone> bones = new ArrayList<>();
+        int spine = addBone(bones, "ValveBiped.Bip01_Spine4", -1, new Vector3f(0, 0, 56), new Quaternionf());
+        int rUpper = addBone(bones, "ValveBiped.Bip01_R_UpperArm", spine, new Vector3f(-6, 0, 0), new Quaternionf());
+        int rForearm = addBone(bones, "ValveBiped.Bip01_R_Forearm", rUpper, new Vector3f(-10, 0, 0), new Quaternionf());
+        int rHand = addBone(bones, "ValveBiped.Bip01_R_Hand", rForearm, new Vector3f(-9, 0, 0), new Quaternionf());
+        int petition = addBone(bones, "Petition", rHand, new Vector3f(2, 1, 0), new Quaternionf());
+        List<SourceBone> finalized = finalizePoseToBone(bones);
+
+        SourceMesh dummyArmMesh = new SourceMesh(
+                0,
+                new float[]{0, 0, 0, 1, 0, 0, 0, 1, 0},
+                new float[]{0, 0, 1, 0, 0, 1, 0, 0, 1},
+                new float[]{1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1},
+                new float[]{0, 0, 1, 0, 0, 1},
+                new int[]{rHand, 0, 0, 0, rHand, 0, 0, 0, rHand, 0, 0, 0},
+                new float[]{1f, 0, 0, 0, 1f, 0, 0, 0, 1f, 0, 0, 0},
+                new int[]{0, 1, 2},
+                List.of()
+        );
+        SourceMesh clipboardMesh = new SourceMesh(
+                1,
+                new float[]{0, 0, 0, 2, 0, 0, 0, 2, 0},
+                new float[]{0, 0, 1, 0, 0, 1, 0, 0, 1},
+                new float[]{1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1},
+                new float[]{0, 0, 1, 0, 0, 1},
+                new int[]{petition, 0, 0, 0, petition, 0, 0, 0, petition, 0, 0, 0},
+                new float[]{1f, 0, 0, 0, 1f, 0, 0, 0, 1f, 0, 0, 0},
+                new int[]{0, 1, 2},
+                List.of()
+        );
+        SourceBodyPart part = new SourceBodyPart("body", 1,
+                List.of(new SourceSubModel("c_arms_hev", List.of(dummyArmMesh, clipboardMesh))));
+        List<SourceSequence> seqs = List.of(makeConstantSeq("idle", 24.0f, 4, true));
+
+        LoadedSourceModel noDrawWeapon = new LoadedSourceModel(
+                "test/c_petition_nodraw", "Petition", finalized, List.of(part),
+                List.of(
+                        SourceMaterial.builder("warp1_warp").noDraw(true).build(),
+                        SourceMaterial.builder("clipboard").build()
+                ),
+                new int[][]{{0, 1}}, List.of(), seqs, List.of(), 0.025f, 0.0f,
+                new Vector3f(), new Vector3f(), new Vector3f()
+        );
+
+        assertFalse(WeaponArmRetargeter.hasBakedArmMeshes(noDrawWeapon),
+                "Dummy arm mesh with noDraw material must NOT count as baked visible arms");
+        WeaponAnimPlaybackState playback = new WeaponAnimPlaybackState();
+        playback.bind(noDrawWeapon, null);
+        WeaponAnimPlaybackState.SourcePose sourcePose = playback.evaluateSourcePose(noDrawWeapon);
+        assertNotNull(WeaponArmRetargeter.buildThirdPersonAnimatedWeaponPose(
+                noDrawWeapon, sourcePose, player, playerBase, true, 0.0f, 0.0f, 1.0f, 1.0f));
+
+        LoadedSourceModel visibleArmWeapon = new LoadedSourceModel(
+                "test/v_petition_baked", "Baked", finalized, List.of(part),
+                List.of(
+                        SourceMaterial.builder("v_hands").noDraw(false).build(),
+                        SourceMaterial.builder("clipboard").build()
+                ),
+                new int[][]{{0, 1}}, List.of(), seqs, List.of(), 0.025f, 0.0f,
+                new Vector3f(), new Vector3f(), new Vector3f()
+        );
+        assertTrue(WeaponArmRetargeter.hasBakedArmMeshes(visibleArmWeapon),
+                "Visible arm mesh with noDraw=false must still count as baked arms");
+    }
+
+    private static LoadedSourceModel buildSyntheticUe4Viewmodel(String id, boolean includeValveBipedProxies) {
+        List<SourceBone> bones = new ArrayList<>();
+        Quaternionf rBindA = new Quaternionf().rotateY((float) Math.toRadians(-30.0));
+        Quaternionf lBindA = new Quaternionf().rotateY((float) Math.toRadians(30.0));
+
+        int root = addBone(bones, "root", -1, new Vector3f(0, 0, 0), new Quaternionf());
+        int spine03 = addBone(bones, "spine_03", root, new Vector3f(0, 0, 56), new Quaternionf());
+
+        int lClav = addBone(bones, "clavicle_l", spine03, new Vector3f(3, 0, 2), new Quaternionf());
+        int lUpper = addBone(bones, "upperarm_l", lClav, new Vector3f(4, 0, 0), lBindA);
+        int lLower = addBone(bones, "lowerarm_l", lUpper, new Vector3f(10.5f, 0, 0), new Quaternionf());
+        int lHand = addBone(bones, "hand_l", lLower, new Vector3f(10.5f, 0, 0), new Quaternionf());
+        int lIdxMeta = addBone(bones, "index_metacarpal_l", lHand, new Vector3f(1.0f, 0, -0.5f), new Quaternionf());
+        addBone(bones, "index_01_l", lIdxMeta, new Vector3f(2.5f, 0, 0), new Quaternionf());
+        int lMid = addBone(bones, "middle_01_l", lHand, new Vector3f(3.0f, 0, 0), new Quaternionf());
+
+        int rClav = addBone(bones, "clavicle_r", spine03, new Vector3f(-3, 0, 2), new Quaternionf());
+        int rUpper = addBone(bones, "upperarm_r", rClav, new Vector3f(-4, 0, 0), rBindA);
+        int rLower = addBone(bones, "lowerarm_r", rUpper, new Vector3f(-10.5f, 0, 0), new Quaternionf());
+        int rHand = addBone(bones, "hand_r", rLower, new Vector3f(-10.5f, 0, 0), new Quaternionf());
+        int rIdxMeta = addBone(bones, "index_metacarpal_r", rHand, new Vector3f(-1.0f, 0, 0.5f), new Quaternionf());
+        addBone(bones, "index_01_r", rIdxMeta, new Vector3f(-2.5f, 0, 0), new Quaternionf());
+        int rMid = addBone(bones, "middle_01_r", rHand, new Vector3f(-3.0f, 0, 0), new Quaternionf());
+
+        int melee = addBone(bones, "melee", -1, new Vector3f(-1, 0, -6), new Quaternionf());
+
+        int spine4Proxy = -1;
+        if (includeValveBipedProxies) {
+            spine4Proxy = addBone(bones, "ValveBiped.Bip01_Spine4", root, new Vector3f(), new Quaternionf());
+            addBone(bones, "ValveBiped.Bip01_L_Clavicle", lClav, new Vector3f(), new Quaternionf());
+            addBone(bones, "ValveBiped.Bip01_L_UpperArm", lUpper, new Vector3f(), new Quaternionf());
+            addBone(bones, "ValveBiped.Bip01_L_Forearm", lLower, new Vector3f(), new Quaternionf());
+            addBone(bones, "ValveBiped.Bip01_L_Hand", lHand, new Vector3f(), new Quaternionf());
+            addBone(bones, "ValveBiped.Bip01_L_Finger2", lMid, new Vector3f(), new Quaternionf());
+            addBone(bones, "ValveBiped.Bip01_R_Clavicle", rClav, new Vector3f(), new Quaternionf());
+            addBone(bones, "ValveBiped.Bip01_R_UpperArm", rUpper, new Vector3f(), new Quaternionf());
+            addBone(bones, "ValveBiped.Bip01_R_Forearm", rLower, new Vector3f(), new Quaternionf());
+            addBone(bones, "ValveBiped.Bip01_R_Hand", rHand, new Vector3f(), new Quaternionf());
+            addBone(bones, "ValveBiped.Bip01_R_Finger2", rMid, new Vector3f(), new Quaternionf());
+        }
+
+        List<SourceBone> finalized = finalizePoseToBone(bones);
+        Quaternionf vmRot = new Quaternionf().rotateZ((float) (Math.PI / 2.0));
+
+        Map<Integer, Quaternionf> idleRots = new HashMap<>();
+        if (spine4Proxy >= 0) {
+            idleRots.put(spine4Proxy, vmRot);
+        } else {
+            idleRots.put(spine03, vmRot);
+        }
+        idleRots.put(rUpper, new Quaternionf().rotateZ((float) Math.toRadians(55.0)).rotateY((float) Math.toRadians(-20.0)));
+        idleRots.put(rLower, new Quaternionf().rotateZ((float) Math.toRadians(30.0)));
+        idleRots.put(lUpper, new Quaternionf().rotateZ((float) Math.toRadians(-45.0)).rotateY((float) Math.toRadians(15.0)));
+        idleRots.put(lLower, new Quaternionf().rotateZ((float) Math.toRadians(-25.0)));
+        idleRots.put(rMid, new Quaternionf().rotateY((float) Math.toRadians(15.0)));
+        idleRots.put(lMid, new Quaternionf().rotateY((float) Math.toRadians(-15.0)));
+
+        Map<Integer, Quaternionf> swingRots = new HashMap<>();
+        if (spine4Proxy >= 0) {
+            swingRots.put(spine4Proxy, vmRot);
+        } else {
+            swingRots.put(spine03, vmRot);
+        }
+        swingRots.put(rUpper, new Quaternionf().rotateZ((float) Math.toRadians(115.0)).rotateY((float) Math.toRadians(-45.0)));
+        swingRots.put(rLower, new Quaternionf().rotateZ((float) Math.toRadians(55.0)));
+        swingRots.put(lUpper, new Quaternionf().rotateZ((float) Math.toRadians(-95.0)).rotateY((float) Math.toRadians(40.0)));
+        swingRots.put(lLower, new Quaternionf().rotateZ((float) Math.toRadians(-50.0)));
+        swingRots.put(rMid, new Quaternionf().rotateY((float) Math.toRadians(65.0)));
+        swingRots.put(lMid, new Quaternionf().rotateY((float) Math.toRadians(-65.0)));
+
+        List<SourceSequence> seqs = List.of(
+                new SourceSequence("idle", 30.0f, SourceSequence.STUDIO_LOOPING,
+                        List.of(new SourceBoneKeyframe(Map.of(melee, new Vector3f(14, -4, -3)), idleRots))),
+                new SourceSequence("swing1", 3.0f, 0, List.of(
+                        new SourceBoneKeyframe(Map.of(melee, new Vector3f(18, 6, -5)), swingRots),
+                        new SourceBoneKeyframe(Map.of(melee, new Vector3f(18, 6, -5)), swingRots),
+                        new SourceBoneKeyframe(Map.of(melee, new Vector3f(18, 6, -5)), swingRots)
+                ))
+        );
+
+        SourceMesh mesh = new SourceMesh(
+                0,
+                new float[]{0, 0, 0, 1, 0, 0, 0, 1, 0},
+                new float[]{0, 0, 1, 0, 0, 1, 0, 0, 1},
+                new float[]{1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1},
+                new float[]{0, 0, 1, 0, 0, 1},
+                new int[]{melee, 0, 0, 0, melee, 0, 0, 0, melee, 0, 0, 0},
                 new float[]{1f, 0, 0, 0, 1f, 0, 0, 0, 1f, 0, 0, 0},
                 new int[]{0, 1, 2},
                 List.of()

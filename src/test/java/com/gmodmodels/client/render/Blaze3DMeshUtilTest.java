@@ -1,6 +1,7 @@
 package com.gmodmodels.client.render;
 
 import com.gmodmodels.source.model.SourceMaterial;
+import com.gmodmodels.source.model.SourceTextureData;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -62,5 +63,61 @@ class Blaze3DMeshUtilTest {
 
         SourceMaterial blendTint = SourceMaterial.builder("blendtint").alphaTest(true).blendTintByBaseAlpha(true).build();
         assertTrue(Blaze3DMeshUtil.shouldForceOpaqueAlpha(blendTint));
+
+        SourceMaterial eyeRefract = SourceMaterial.builder("eye_r").shaderName("EyeRefract").alphaTest(true).build();
+        assertTrue(Blaze3DMeshUtil.shouldForceOpaqueAlpha(eyeRefract));
+
+        SourceMaterial eyes = SourceMaterial.builder("eye_l").shaderName("Eyes").translucent(true).build();
+        assertTrue(Blaze3DMeshUtil.shouldForceOpaqueAlpha(eyes));
+    }
+
+    @Test
+    void compositeEyesTextureBlendsTransparentBorderOverScleraAndPreservesOpaqueIris() {
+        SourceTextureData whiteSclera = new SourceTextureData(
+                "white", 1, 1, new byte[]{(byte) 255, (byte) 255, (byte) 255, (byte) 255}, false, false);
+        SourceTextureData blackSclera = new SourceTextureData(
+                "black", 1, 1, new byte[]{0, 0, 0, (byte) 255}, false, false);
+        // 2x1 iris: pixel 0 is transparent border (0,0,0,0), pixel 1 is opaque green pupil (20, 200, 40, 255)
+        SourceTextureData sonicStyleIris = new SourceTextureData(
+                "pupil", 2, 1,
+                new byte[]{0, 0, 0, 0, 20, (byte) 200, 40, (byte) 255},
+                false, false
+        );
+
+        SourceTextureData sonicComp = Blaze3DMeshUtil.compositeEyesTexture(whiteSclera, sonicStyleIris);
+        assertTrue(sonicComp.clampS());
+        assertTrue(sonicComp.clampT());
+        // Pixel 0 -> white sclera, opaque
+        assertEquals(255, sonicComp.rgbaBytes()[0] & 0xFF);
+        assertEquals(255, sonicComp.rgbaBytes()[1] & 0xFF);
+        assertEquals(255, sonicComp.rgbaBytes()[2] & 0xFF);
+        assertEquals(255, sonicComp.rgbaBytes()[3] & 0xFF);
+        // Pixel 1 -> green pupil, opaque
+        assertEquals(20, sonicComp.rgbaBytes()[4] & 0xFF);
+        assertEquals(200, sonicComp.rgbaBytes()[5] & 0xFF);
+        assertEquals(40, sonicComp.rgbaBytes()[6] & 0xFF);
+        assertEquals(255, sonicComp.rgbaBytes()[7] & 0xFF);
+
+        SourceTextureData metalComp = Blaze3DMeshUtil.compositeEyesTexture(blackSclera, sonicStyleIris);
+        // Pixel 0 -> black sclera, opaque
+        assertEquals(0, metalComp.rgbaBytes()[0] & 0xFF);
+        assertEquals(0, metalComp.rgbaBytes()[1] & 0xFF);
+        assertEquals(0, metalComp.rgbaBytes()[2] & 0xFF);
+        assertEquals(255, metalComp.rgbaBytes()[3] & 0xFF);
+        // Pixel 1 -> green pupil, opaque
+        assertEquals(20, metalComp.rgbaBytes()[4] & 0xFF);
+        assertEquals(200, metalComp.rgbaBytes()[5] & 0xFF);
+        assertEquals(40, metalComp.rgbaBytes()[6] & 0xFF);
+
+        // Opaque iris (Peter Griffin style): pixel 0 off-white (234,232,234,255), pixel 1 black pupil (30,31,30,255)
+        SourceTextureData peterStyleIris = new SourceTextureData(
+                "eyeball_l", 2, 1,
+                new byte[]{(byte) 234, (byte) 232, (byte) 234, (byte) 255, 30, 31, 30, (byte) 255},
+                false, false
+        );
+        SourceTextureData peterComp = Blaze3DMeshUtil.compositeEyesTexture(whiteSclera, peterStyleIris);
+        assertEquals(234, peterComp.rgbaBytes()[0] & 0xFF);
+        assertEquals(30, peterComp.rgbaBytes()[4] & 0xFF);
+        assertEquals(255, peterComp.rgbaBytes()[7] & 0xFF);
     }
 }

@@ -1,10 +1,10 @@
-# GMod Models (Beta)
+# GMod Models (Alpha)
 
 **Autor:** Esperyus  
 **Licencia:** [MIT](LICENSE) *(ver [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) para librerías embebidas y créditos)*  
 **Plataforma:** Minecraft `1.21.1` · **NeoForge** `21.1.0+` · Java `21`
 
-> **Versión Beta (`1.0.0-beta.1`):** El mod es totalmente jugable en solitario y multijugador, pero sigue en desarrollo activo y puede presentar pequeños errores o comportamientos sin pulir al 100 %.
+> **Versión Alpha experimental (`1.0.0-alpha.1`):** Compilación experimental en desarrollo activo. Es jugable en solitario y multijugador, pero puede contener fallos, animaciones sin pulir o cambios importantes entre versiones.
 
 **GMod Models** carga de forma nativa **playermodels, props con físicas, Gravity Gun, armas y emotes de Garry's Mod / Source Engine** dentro de Minecraft, sin herramientas externas ni conversiones manuales.
 

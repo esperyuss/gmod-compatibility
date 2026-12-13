@@ -2,6 +2,7 @@ package com.gmodmodels.common.registry;
 
 import com.gmodmodels.GModModelsMod;
 import com.gmodmodels.common.entity.GModFigureEntity;
+import com.gmodmodels.common.entity.GModProjectileEntity;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.MobCategory;
@@ -23,6 +24,14 @@ public final class ModEntities {
                     .updateInterval(1)
                     .setShouldReceiveVelocityUpdates(true)
                     .build("gmod_figure"));
+
+    public static final DeferredHolder<EntityType<?>, EntityType<GModProjectileEntity>> GMOD_PROJECTILE =
+            ENTITIES.register("gmod_projectile", () -> EntityType.Builder.<GModProjectileEntity>of(GModProjectileEntity::new, MobCategory.MISC)
+                    .sized(0.25f, 0.25f)
+                    .clientTrackingRange(8)
+                    .updateInterval(1)
+                    .setShouldReceiveVelocityUpdates(true)
+                    .build("gmod_projectile"));
 
     private ModEntities() {
     }

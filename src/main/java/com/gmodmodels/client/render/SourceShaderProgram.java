@@ -1,9 +1,12 @@
 package com.gmodmodels.client.render;
 
+import com.gmodmodels.source.model.SourceEyeballProjection;
 import com.mojang.blaze3d.platform.GlStateManager;
+import org.jetbrains.annotations.Nullable;
 import org.joml.Matrix3f;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
+import org.joml.Vector4f;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL12;
 import org.lwjgl.opengl.GL13;
@@ -25,6 +28,7 @@ import java.nio.charset.StandardCharsets;
 public final class SourceShaderProgram {
     public static final int MAX_BONES = 512;
     public static final int BONE_TEXTURE_UNIT = 5;
+    public static final int IRIS_TEXTURE_UNIT = 6;
 
     private static final Logger LOGGER = LoggerFactory.getLogger(SourceShaderProgram.class);
     private static final String VERT_RESOURCE = "/assets/gmodmodels/shaders/gmod_source.vsh";
@@ -46,6 +50,10 @@ public final class SourceShaderProgram {
     private int uNormalMatrix = -1;
     private int uBoneTex = -1;
     private int uBoneCount = -1;
+    private int uUseIrisProj = -1;
+    private int uIrisProjU = -1;
+    private int uIrisProjV = -1;
+    private int uIrisProjFwd = -1;
 
     // Fragment samplers
     private int uBaseTex = -1;
@@ -53,8 +61,10 @@ public final class SourceShaderProgram {
     private int uPhongExpTex = -1;
     private int uLightwarpTex = -1;
     private int uSelfIllumMaskTex = -1;
+    private int uIrisTex = -1;
 
     // Material flags & parameters
+    private int uEyeMode = -1;
     private int uHasBumpMap = -1;
     private int uHasPhong = -1;
     private int uHasPhongExpTex = -1;
@@ -308,6 +318,24 @@ public final class SourceShaderProgram {
         GL20.glUniform1f(uAlpha, alpha);
     }
 
+    public void setEyeUniforms(int eyeMode, @Nullable SourceEyeballProjection eyeProjection) {
+        GL20.glUniform1i(uEyeMode, eyeMode);
+        if (eyeMode != 0 && eyeProjection != null) {
+            GL20.glUniform1i(uUseIrisProj, 1);
+            Vector4f pu = eyeProjection.projU();
+            Vector4f pv = eyeProjection.projV();
+            Vector4f pf = eyeProjection.projFwd();
+            GL20.glUniform4f(uIrisProjU, pu.x, pu.y, pu.z, pu.w);
+            GL20.glUniform4f(uIrisProjV, pv.x, pv.y, pv.z, pv.w);
+            GL20.glUniform4f(uIrisProjFwd, pf.x, pf.y, pf.z, pf.w);
+        } else {
+            GL20.glUniform1i(uUseIrisProj, 0);
+            GL20.glUniform4f(uIrisProjU, 0.0f, 0.0f, 0.0f, 0.5f);
+            GL20.glUniform4f(uIrisProjV, 0.0f, 0.0f, 0.0f, 0.5f);
+            GL20.glUniform4f(uIrisProjFwd, 0.0f, 0.0f, 0.0f, 1.0f);
+        }
+    }
+
     public void dispose() {
         disposeGlObjects();
         initialized = false;
@@ -338,12 +366,19 @@ public final class SourceShaderProgram {
         uNormalMatrix = GL20.glGetUniformLocation(programId, "uNormalMatrix");
         uBoneTex = GL20.glGetUniformLocation(programId, "uBoneTex");
         uBoneCount = GL20.glGetUniformLocation(programId, "uBoneCount");
+        uUseIrisProj = GL20.glGetUniformLocation(programId, "uUseIrisProj");
+        uIrisProjU = GL20.glGetUniformLocation(programId, "uIrisProjU");
+        uIrisProjV = GL20.glGetUniformLocation(programId, "uIrisProjV");
+        uIrisProjFwd = GL20.glGetUniformLocation(programId, "uIrisProjFwd");
 
         uBaseTex = GL20.glGetUniformLocation(programId, "uBaseTex");
         uBumpTex = GL20.glGetUniformLocation(programId, "uBumpTex");
         uPhongExpTex = GL20.glGetUniformLocation(programId, "uPhongExpTex");
         uLightwarpTex = GL20.glGetUniformLocation(programId, "uLightwarpTex");
         uSelfIllumMaskTex = GL20.glGetUniformLocation(programId, "uSelfIllumMaskTex");
+        uIrisTex = GL20.glGetUniformLocation(programId, "uIrisTex");
+
+        uEyeMode = GL20.glGetUniformLocation(programId, "uEyeMode");
 
         uHasBumpMap = GL20.glGetUniformLocation(programId, "uHasBumpMap");
         uHasPhong = GL20.glGetUniformLocation(programId, "uHasPhong");
@@ -429,6 +464,7 @@ public final class SourceShaderProgram {
         GL20.glUniform1i(uLightwarpTex, 3);
         GL20.glUniform1i(uSelfIllumMaskTex, 4);
         GL20.glUniform1i(uBoneTex, BONE_TEXTURE_UNIT);
+        GL20.glUniform1i(uIrisTex, IRIS_TEXTURE_UNIT);
         GL20.glUseProgram(prevProg);
     }
 

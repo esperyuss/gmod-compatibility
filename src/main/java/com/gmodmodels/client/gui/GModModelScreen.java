@@ -132,6 +132,7 @@ public class GModModelScreen extends Screen {
     }
 
     private final @Nullable Integer editingEntityId;
+    private final boolean openedForWeaponShortcut;
     private ModelAppearanceConfig workingConfig;
     private float workingYaw;
 
@@ -155,6 +156,7 @@ public class GModModelScreen extends Screen {
     private final Set<String> collapsedDuringSearch = new HashSet<>();
     private final Set<String> modifiedRotationModels = new LinkedHashSet<>();
     private boolean initializedAutoExpand;
+    private boolean layoutInitialized;
     private @Nullable LoadedSourceModel loadedModel;
     private GModWeaponConfig workingWeaponConfig = GModWeaponConfig.DEFAULT;
     private @Nullable WeaponClassifier.ClassificationResult weaponClassification;
@@ -192,20 +194,27 @@ public class GModModelScreen extends Screen {
     private int footerY;
 
     public GModModelScreen(@Nullable Integer editingEntityId, ModelAppearanceConfig initialConfig, float initialYaw) {
-        this(editingEntityId, initialConfig, initialYaw, RightTab.BODYGROUPS);
+        this(editingEntityId, initialConfig, initialYaw, RightTab.BODYGROUPS, false);
     }
 
     private GModModelScreen(
             @Nullable Integer editingEntityId,
             ModelAppearanceConfig initialConfig,
             float initialYaw,
-            RightTab initialTab
+            RightTab initialTab,
+            boolean openedForWeaponShortcut
     ) {
         super(Component.translatable(editingEntityId != null
                 ? "gui.gmodmodels.title.entity"
                 : "gui.gmodmodels.title.playermodel"));
         this.editingEntityId = editingEntityId;
+        this.openedForWeaponShortcut = openedForWeaponShortcut;
         this.activeTab = initialTab != null ? initialTab : RightTab.BODYGROUPS;
+        CustomFoldersStore folderStore = CustomFoldersStore.getInstance();
+        this.catalogFilter = openedForWeaponShortcut
+                ? CatalogFilter.WEAPONS
+                : parseCatalogFilter(folderStore.getLastCatalogFilter());
+        this.modelScrollOffset = folderStore.getModelScrollOffset(this.catalogFilter.name());
         this.workingConfig = initialConfig != null ? initialConfig : ModelAppearanceConfig.DEFAULT;
         if (editingEntityId == null) {
             if (!this.workingConfig.isActive()) {
@@ -247,10 +256,7 @@ public class GModModelScreen extends Screen {
                 }
             }
         }
-        GModModelScreen screen = new GModModelScreen(null, starting, 0.0f, RightTab.WEAPON);
-        screen.catalogFilter = CatalogFilter.WEAPONS;
-        screen.rebuildVisibleRows();
-        return screen;
+        return new GModModelScreen(null, starting, 0.0f, RightTab.WEAPON, true);
     }
 
     @Override
@@ -260,6 +266,7 @@ public class GModModelScreen extends Screen {
 
     @Override
     public void onClose() {
+        persistBrowserState();
         flushPerModelRotations();
         WeaponSettingsStore.getInstance().saveIfDirty();
         CustomFoldersStore.getInstance().saveIfDirty();
@@ -269,6 +276,7 @@ public class GModModelScreen extends Screen {
 
     @Override
     public void removed() {
+        persistBrowserState();
         flushPerModelRotations();
         WeaponSettingsStore.getInstance().saveIfDirty();
         CustomFoldersStore.getInstance().saveIfDirty();
@@ -335,9 +343,16 @@ public class GModModelScreen extends Screen {
         searchBox.setMaxLength(128);
         searchBox.setValue(searchQuery);
         searchBox.setResponder(text -> {
-            this.searchQuery = text != null ? text : "";
+            String nextQuery = text != null ? text : "";
+            CustomFoldersStore store = CustomFoldersStore.getInstance();
+            if (this.searchQuery.isBlank() && !nextQuery.isBlank() && this.layoutInitialized) {
+                store.setModelScrollOffset(this.catalogFilter.name(), this.modelScrollOffset);
+            }
+            this.searchQuery = nextQuery;
             this.collapsedDuringSearch.clear();
-            this.modelScrollOffset = 0;
+            this.modelScrollOffset = nextQuery.isBlank()
+                    ? store.getModelScrollOffset(this.catalogFilter.name())
+                    : 0;
             closePopovers();
             rebuildVisibleRows();
         });
@@ -393,8 +408,17 @@ public class GModModelScreen extends Screen {
             int fy = nextLeftY + row * 18;
             int fw = col == 1 ? (fullLeftW - filterHalfW - 3) : filterHalfW;
             Button fBtn = Button.builder(filterButtonLabel(filter), btn -> {
+                        CustomFoldersStore store = CustomFoldersStore.getInstance();
+                        if (this.searchQuery.isBlank() && this.layoutInitialized) {
+                            store.setModelScrollOffset(this.catalogFilter.name(), this.modelScrollOffset);
+                        }
                         this.catalogFilter = filter;
-                        this.modelScrollOffset = 0;
+                        if (!this.openedForWeaponShortcut) {
+                            store.setLastCatalogFilter(filter.name());
+                        }
+                        this.modelScrollOffset = this.searchQuery.isBlank()
+                                ? store.getModelScrollOffset(filter.name())
+                                : 0;
                         closePopovers();
                         rebuildVisibleRows();
                     })
@@ -475,6 +499,7 @@ public class GModModelScreen extends Screen {
 
         // Populate active tab controls and clamp model list scroll
         rebuildVisibleRows();
+        this.layoutInitialized = true;
         rebuildTabWidgets();
     }
 
@@ -1825,16 +1850,63 @@ public class GModModelScreen extends Screen {
         }
         if (!initializedAutoExpand) {
             initializedAutoExpand = true;
-            ModelTreeBuilder.findGroupForModel(allModels, workingConfig.modelId()).ifPresent(group -> {
-                expandedGroups.add(group);
-                expandedGroups.add("weapon:" + group);
-            });
-            for (CustomFolder folder : CustomFoldersStore.getInstance().listFolders()) {
-                expandedCustomFolders.add(folder.name().toLowerCase(Locale.ROOT));
+            CustomFoldersStore store = CustomFoldersStore.getInstance();
+            if (store.hasSavedExpandedGroups()) {
+                expandedGroups.addAll(store.getExpandedGroups());
+                if (openedForWeaponShortcut) {
+                    ModelTreeBuilder.findGroupForModel(allModels, workingConfig.modelId()).ifPresent(group ->
+                            expandedGroups.add("weapon:" + group));
+                }
+            } else {
+                ModelTreeBuilder.findGroupForModel(allModels, workingConfig.modelId()).ifPresent(group -> {
+                    expandedGroups.add(group);
+                    expandedGroups.add("weapon:" + group);
+                });
+            }
+            Set<String> collapsedCustom = store.getCollapsedCustomFolders();
+            for (CustomFolder folder : store.listFolders()) {
+                String key = folder.name().toLowerCase(Locale.ROOT);
+                if (!collapsedCustom.contains(key)) {
+                    expandedCustomFolders.add(key);
+                }
             }
         }
         rebuildVisibleRows();
         loadActiveModelDetails();
+    }
+
+    private static CatalogFilter parseCatalogFilter(@Nullable String raw) {
+        if (raw == null || raw.isBlank()) {
+            return CatalogFilter.ALL;
+        }
+        return switch (raw.trim().toUpperCase(Locale.ROOT)) {
+            case "MODELS" -> CatalogFilter.MODELS;
+            case "WEAPONS" -> CatalogFilter.WEAPONS;
+            case "EMOTES" -> CatalogFilter.EMOTES;
+            default -> CatalogFilter.ALL;
+        };
+    }
+
+    private void persistBrowserState() {
+        if (!layoutInitialized) {
+            return;
+        }
+        CustomFoldersStore store = CustomFoldersStore.getInstance();
+        if (!openedForWeaponShortcut) {
+            store.setLastCatalogFilter(catalogFilter.name());
+        }
+        if (searchQuery.isBlank()) {
+            store.setModelScrollOffset(catalogFilter.name(), modelScrollOffset);
+            store.setExpandedGroups(expandedGroups);
+            Set<String> collapsedCustom = new LinkedHashSet<>();
+            for (CustomFolder folder : store.listFolders()) {
+                String key = folder.name().toLowerCase(Locale.ROOT);
+                if (!expandedCustomFolders.contains(key)) {
+                    collapsedCustom.add(key);
+                }
+            }
+            store.setCollapsedCustomFolders(collapsedCustom);
+        }
     }
 
     private void rebuildVisibleRows() {

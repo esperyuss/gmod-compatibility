@@ -199,7 +199,8 @@ public final class ActModLuaParser {
             if (path.startsWith(ADDON_PACK_DIR)) {
                 byte[] luaBytes = vfs.readBytesByVirtualPath(path);
                 if (luaBytes != null && luaBytes.length > 0) {
-                    String fallbackCat = humanizeStem(stripExtension(fileNameOf(path)));
+                    String rawStem = stripExtension(fileNameOf(path)).toLowerCase(Locale.ROOT);
+                    String fallbackCat = formatAddonFallbackCategory(stripActModPrefix(rawStem));
                     addonSpecs.addAll(parseAddonPackLua(new String(luaBytes, StandardCharsets.UTF_8), fallbackCat));
                 }
             }
@@ -380,7 +381,7 @@ public final class ActModLuaParser {
 
             String displayName = lanData.lookupName(seqLower);
             if (displayName == null || displayName.isBlank()) {
-                displayName = humanizeStem(stripActModPrefix(seqLower));
+                displayName = humanizeStem(stripEmoteDisplayPrefix(seqLower));
             }
 
             String category = deriveCoreCategory(seqLower, resolved.mdlPath(), lanData, dynaBase);
@@ -915,7 +916,7 @@ public final class ActModLuaParser {
         // Pure-DynaBase emote pack fallback category from RegisterSource({ Name = ... }) or PreLoadAnimations
         String dynaSourceName = dynaBase.sourceNameByMdlPath().get(lowerMdl);
         if (dynaSourceName != null && !dynaSourceName.isBlank()) {
-            return dynaSourceName.trim();
+            return normalizeMultiPartCategoryName(dynaSourceName);
         }
         // Fallback category from parent folder name
         int lastSlash = lowerMdl.lastIndexOf('/');
@@ -959,6 +960,38 @@ public final class ActModLuaParser {
             }
         }
         return keyLower;
+    }
+
+    private static String stripEmoteDisplayPrefix(String keyLower) {
+        String stripped = stripActModPrefix(keyLower);
+        for (String prefix : List.of(
+                "wos_uap_fortnite_",
+                "wos_uap_mocap_",
+                "wos_uap_other_",
+                "wos_uap_tf2_",
+                "wos_uap_"
+        )) {
+            if (stripped.startsWith(prefix) && stripped.length() > prefix.length()) {
+                return stripped.substring(prefix.length());
+            }
+        }
+        return stripped;
+    }
+
+    private static String formatAddonFallbackCategory(String stem) {
+        String label = humanizeStem(stem);
+        if (label.equalsIgnoreCase("tf2")) {
+            return "TF2";
+        }
+        return label;
+    }
+
+    private static String normalizeMultiPartCategoryName(String name) {
+        String trimmed = name.trim();
+        String merged = trimmed
+                .replaceAll("(?i)\\s*(?:\\(\\s*part\\s+\\d+\\s*\\)|-\\s*part\\s+\\d+|\\bpart\\s+\\d+)\\s*$", "")
+                .trim();
+        return merged.isEmpty() ? trimmed : merged;
     }
 
     static String normalizeEmoteId(String rawKey) {

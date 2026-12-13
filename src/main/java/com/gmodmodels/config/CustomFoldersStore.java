@@ -21,12 +21,15 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Thread-safe, server-safe JSON persistence store for user-created catalog folders inside the
@@ -38,6 +41,7 @@ public final class CustomFoldersStore {
     public static final int MAX_FOLDERS = 64;
     public static final int MAX_ENTRIES_PER_FOLDER = 512;
     public static final int MAX_FOLDER_NAME_LENGTH = 48;
+    private static final int MAX_SAVED_EXPANDED_GROUPS = 1024;
 
     private static final Logger LOGGER = LoggerFactory.getLogger(CustomFoldersStore.class);
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
@@ -109,6 +113,11 @@ public final class CustomFoldersStore {
 
     private final Path storageFile;
     private final Map<String, MutableFolder> foldersByLower = new LinkedHashMap<>();
+    private final Map<String, Integer> modelScrollOffsetsByFilter = new LinkedHashMap<>();
+    private final Set<String> expandedGroups = new LinkedHashSet<>();
+    private final Set<String> collapsedCustomFolders = new LinkedHashSet<>();
+    private String lastCatalogFilter = "ALL";
+    private boolean hasSavedExpandedGroups;
     private volatile boolean dirty;
 
     private static final class MutableFolder {
@@ -155,6 +164,92 @@ public final class CustomFoldersStore {
 
     private static String normalizeFolderKey(@Nullable String name) {
         return sanitizeFolderName(name).toLowerCase(Locale.ROOT);
+    }
+
+    private static String normalizeFilterKey(@Nullable String filterName) {
+        if (filterName == null || filterName.isBlank()) {
+            return "ALL";
+        }
+        return filterName.trim().toUpperCase(Locale.ROOT);
+    }
+
+    public synchronized String getLastCatalogFilter() {
+        return lastCatalogFilter;
+    }
+
+    public synchronized void setLastCatalogFilter(@Nullable String filterName) {
+        String normalized = normalizeFilterKey(filterName);
+        if (!this.lastCatalogFilter.equals(normalized)) {
+            this.lastCatalogFilter = normalized;
+            this.dirty = true;
+        }
+    }
+
+    public synchronized int getModelScrollOffset(@Nullable String filterName) {
+        String key = normalizeFilterKey(filterName);
+        return Math.max(0, modelScrollOffsetsByFilter.getOrDefault(key, 0));
+    }
+
+    public synchronized void setModelScrollOffset(@Nullable String filterName, int scrollOffset) {
+        String key = normalizeFilterKey(filterName);
+        int clamped = Math.max(0, scrollOffset);
+        Integer prev = modelScrollOffsetsByFilter.get(key);
+        if (prev == null || prev != clamped) {
+            modelScrollOffsetsByFilter.put(key, clamped);
+            this.dirty = true;
+        }
+    }
+
+    public synchronized boolean hasSavedExpandedGroups() {
+        return hasSavedExpandedGroups;
+    }
+
+    public synchronized Set<String> getExpandedGroups() {
+        return Set.copyOf(expandedGroups);
+    }
+
+    public synchronized void setExpandedGroups(@Nullable Collection<String> groups) {
+        Set<String> sanitized = new LinkedHashSet<>();
+        if (groups != null) {
+            for (String g : groups) {
+                if (g != null && !g.isBlank()) {
+                    sanitized.add(g.trim());
+                    if (sanitized.size() >= MAX_SAVED_EXPANDED_GROUPS) {
+                        break;
+                    }
+                }
+            }
+        }
+        if (!this.hasSavedExpandedGroups || !this.expandedGroups.equals(sanitized)) {
+            this.expandedGroups.clear();
+            this.expandedGroups.addAll(sanitized);
+            this.hasSavedExpandedGroups = true;
+            this.dirty = true;
+        }
+    }
+
+    public synchronized Set<String> getCollapsedCustomFolders() {
+        return Set.copyOf(collapsedCustomFolders);
+    }
+
+    public synchronized void setCollapsedCustomFolders(@Nullable Collection<String> folderKeys) {
+        Set<String> sanitized = new LinkedHashSet<>();
+        if (folderKeys != null) {
+            for (String raw : folderKeys) {
+                String key = normalizeFolderKey(raw);
+                if (!key.isEmpty()) {
+                    sanitized.add(key);
+                    if (sanitized.size() >= MAX_FOLDERS) {
+                        break;
+                    }
+                }
+            }
+        }
+        if (!this.collapsedCustomFolders.equals(sanitized)) {
+            this.collapsedCustomFolders.clear();
+            this.collapsedCustomFolders.addAll(sanitized);
+            this.dirty = true;
+        }
     }
 
     public synchronized List<CustomFolder> listFolders() {
@@ -230,6 +325,9 @@ public final class CustomFoldersStore {
         }
         foldersByLower.clear();
         foldersByLower.putAll(rebuilt);
+        if (collapsedCustomFolders.remove(oldKey)) {
+            collapsedCustomFolders.add(newKey);
+        }
         dirty = true;
         save();
         return true;
@@ -240,6 +338,7 @@ public final class CustomFoldersStore {
         if (key.isEmpty() || foldersByLower.remove(key) == null) {
             return false;
         }
+        collapsedCustomFolders.remove(key);
         dirty = true;
         save();
         return true;
@@ -365,6 +464,26 @@ public final class CustomFoldersStore {
             }
             root.add("folders", arr);
 
+            JsonObject browserState = new JsonObject();
+            browserState.addProperty("lastFilter", lastCatalogFilter);
+            JsonObject scrollObj = new JsonObject();
+            for (Map.Entry<String, Integer> entry : modelScrollOffsetsByFilter.entrySet()) {
+                scrollObj.addProperty(entry.getKey(), Math.max(0, entry.getValue()));
+            }
+            browserState.add("scrollByFilter", scrollObj);
+            browserState.addProperty("hasSavedExpandedGroups", hasSavedExpandedGroups);
+            JsonArray expArr = new JsonArray();
+            for (String g : expandedGroups) {
+                expArr.add(g);
+            }
+            browserState.add("expandedGroups", expArr);
+            JsonArray colCustomArr = new JsonArray();
+            for (String c : collapsedCustomFolders) {
+                colCustomArr.add(c);
+            }
+            browserState.add("collapsedCustomFolders", colCustomArr);
+            root.add("browserState", browserState);
+
             try (Writer writer = Files.newBufferedWriter(tempFile, StandardCharsets.UTF_8)) {
                 GSON.toJson(root, writer);
             }
@@ -382,6 +501,11 @@ public final class CustomFoldersStore {
 
     public synchronized void reload() {
         foldersByLower.clear();
+        modelScrollOffsetsByFilter.clear();
+        expandedGroups.clear();
+        collapsedCustomFolders.clear();
+        lastCatalogFilter = "ALL";
+        hasSavedExpandedGroups = false;
         dirty = false;
         if (!Files.isRegularFile(storageFile)) {
             return;
@@ -393,45 +517,96 @@ public final class CustomFoldersStore {
             }
             JsonObject root = parsed.getAsJsonObject();
             JsonElement foldersEl = root.get("folders");
-            if (foldersEl == null || !foldersEl.isJsonArray()) {
-                return;
+            if (foldersEl != null && foldersEl.isJsonArray()) {
+                for (JsonElement el : foldersEl.getAsJsonArray()) {
+                    if (foldersByLower.size() >= MAX_FOLDERS) {
+                        break;
+                    }
+                    if (el == null || !el.isJsonObject()) {
+                        continue;
+                    }
+                    JsonObject obj = el.getAsJsonObject();
+                    String name = sanitizeFolderName(readString(obj, "name", ""));
+                    String key = name.toLowerCase(Locale.ROOT);
+                    if (key.isEmpty() || foldersByLower.containsKey(key)) {
+                        continue;
+                    }
+                    MutableFolder folder = new MutableFolder(name);
+                    JsonElement itemsEl = obj.get("items");
+                    if (itemsEl != null && itemsEl.isJsonArray()) {
+                        Map<String, FolderEntry> dedup = new LinkedHashMap<>();
+                        for (JsonElement itemEl : itemsEl.getAsJsonArray()) {
+                            if (dedup.size() >= MAX_ENTRIES_PER_FOLDER) {
+                                break;
+                            }
+                            if (itemEl == null || !itemEl.isJsonObject()) {
+                                continue;
+                            }
+                            JsonObject itemObj = itemEl.getAsJsonObject();
+                            EntryKind kind = EntryKind.fromName(readString(itemObj, "kind", "model"));
+                            String id = readString(itemObj, "id", "").trim();
+                            if (id.isEmpty()) {
+                                continue;
+                            }
+                            FolderEntry entry = new FolderEntry(kind, id);
+                            dedup.putIfAbsent(entry.normalizedKey(), entry);
+                        }
+                        folder.entries.addAll(dedup.values());
+                    }
+                    foldersByLower.put(key, folder);
+                }
             }
-            for (JsonElement el : foldersEl.getAsJsonArray()) {
-                if (foldersByLower.size() >= MAX_FOLDERS) {
-                    break;
+
+            JsonElement browserEl = root.get("browserState");
+            if (browserEl != null && browserEl.isJsonObject()) {
+                JsonObject browser = browserEl.getAsJsonObject();
+                lastCatalogFilter = normalizeFilterKey(readString(browser, "lastFilter", "ALL"));
+
+                JsonElement scrollEl = browser.get("scrollByFilter");
+                if (scrollEl != null && scrollEl.isJsonObject()) {
+                    for (Map.Entry<String, JsonElement> e : scrollEl.getAsJsonObject().entrySet()) {
+                        JsonElement val = e.getValue();
+                        if (val != null && val.isJsonPrimitive() && val.getAsJsonPrimitive().isNumber()) {
+                            int offset = Math.max(0, val.getAsInt());
+                            modelScrollOffsetsByFilter.put(normalizeFilterKey(e.getKey()), offset);
+                        }
+                    }
                 }
-                if (el == null || !el.isJsonObject()) {
-                    continue;
+
+                JsonElement hasSavedEl = browser.get("hasSavedExpandedGroups");
+                if (hasSavedEl != null && hasSavedEl.isJsonPrimitive() && hasSavedEl.getAsJsonPrimitive().isBoolean()) {
+                    hasSavedExpandedGroups = hasSavedEl.getAsBoolean();
                 }
-                JsonObject obj = el.getAsJsonObject();
-                String name = sanitizeFolderName(readString(obj, "name", ""));
-                String key = name.toLowerCase(Locale.ROOT);
-                if (key.isEmpty() || foldersByLower.containsKey(key)) {
-                    continue;
-                }
-                MutableFolder folder = new MutableFolder(name);
-                JsonElement itemsEl = obj.get("items");
-                if (itemsEl != null && itemsEl.isJsonArray()) {
-                    Map<String, FolderEntry> dedup = new LinkedHashMap<>();
-                    for (JsonElement itemEl : itemsEl.getAsJsonArray()) {
-                        if (dedup.size() >= MAX_ENTRIES_PER_FOLDER) {
+
+                JsonElement expEl = browser.get("expandedGroups");
+                if (expEl != null && expEl.isJsonArray()) {
+                    for (JsonElement item : expEl.getAsJsonArray()) {
+                        if (expandedGroups.size() >= MAX_SAVED_EXPANDED_GROUPS) {
                             break;
                         }
-                        if (itemEl == null || !itemEl.isJsonObject()) {
-                            continue;
+                        if (item != null && item.isJsonPrimitive() && item.getAsJsonPrimitive().isString()) {
+                            String g = item.getAsString().trim();
+                            if (!g.isEmpty()) {
+                                expandedGroups.add(g);
+                            }
                         }
-                        JsonObject itemObj = itemEl.getAsJsonObject();
-                        EntryKind kind = EntryKind.fromName(readString(itemObj, "kind", "model"));
-                        String id = readString(itemObj, "id", "").trim();
-                        if (id.isEmpty()) {
-                            continue;
-                        }
-                        FolderEntry entry = new FolderEntry(kind, id);
-                        dedup.putIfAbsent(entry.normalizedKey(), entry);
                     }
-                    folder.entries.addAll(dedup.values());
                 }
-                foldersByLower.put(key, folder);
+
+                JsonElement colEl = browser.get("collapsedCustomFolders");
+                if (colEl != null && colEl.isJsonArray()) {
+                    for (JsonElement item : colEl.getAsJsonArray()) {
+                        if (collapsedCustomFolders.size() >= MAX_FOLDERS) {
+                            break;
+                        }
+                        if (item != null && item.isJsonPrimitive() && item.getAsJsonPrimitive().isString()) {
+                            String key = normalizeFolderKey(item.getAsString());
+                            if (!key.isEmpty()) {
+                                collapsedCustomFolders.add(key);
+                            }
+                        }
+                    }
+                }
             }
         } catch (IOException | JsonSyntaxException | IllegalStateException ex) {
             LOGGER.warn("Failed to load custom folders from {}: {}", storageFile, ex.getMessage());

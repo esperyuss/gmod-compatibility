@@ -5,6 +5,8 @@ in vec3 vNormal;
 in vec3 vTangent;
 in vec3 vBitangent;
 in vec2 vUV;
+in vec2 vIrisUV;
+in float vIrisFront;
 in float vFogDist;
 
 uniform sampler2D uBaseTex;
@@ -12,7 +14,9 @@ uniform sampler2D uBumpTex;
 uniform sampler2D uPhongExpTex;
 uniform sampler2D uLightwarpTex;
 uniform sampler2D uSelfIllumMaskTex;
+uniform sampler2D uIrisTex;
 
+uniform int uEyeMode;
 uniform int uHasBumpMap;
 uniform int uHasPhong;
 uniform int uHasPhongExpTex;
@@ -64,9 +68,23 @@ float computeFresnel3Point(float nDotV, vec3 ranges) {
 }
 
 void main() {
-    vec4 baseSample = texture(uBaseTex, vUV);
+    vec4 baseSample;
+    if (uEyeMode != 0) {
+        vec4 irisSample = texture(uIrisTex, clamp(vIrisUV, 0.0, 1.0));
+        if (vIrisFront < 0.0) {
+            irisSample = textureLod(uIrisTex, vec2(0.0, 0.0), 0.0);
+        }
+        if (uEyeMode == 2) {
+            baseSample = vec4(irisSample.rgb, 1.0);
+        } else {
+            vec4 scleraSample = texture(uBaseTex, vUV);
+            baseSample = vec4(mix(scleraSample.rgb, irisSample.rgb, irisSample.a), 1.0);
+        }
+    } else {
+        baseSample = texture(uBaseTex, vUV);
+    }
 
-    if (uAlphaTest != 0 && baseSample.a < uAlphaTestRef) {
+    if (uEyeMode == 0 && uAlphaTest != 0 && baseSample.a < uAlphaTestRef) {
         discard;
     }
 
@@ -78,7 +96,7 @@ void main() {
         albedo *= uColor2 * uPlayerColor;
     }
 
-    float outAlpha = (uBlendTintByBaseAlpha != 0 || uSelfIllum != 0)
+    float outAlpha = (uEyeMode != 0 || uBlendTintByBaseAlpha != 0 || uSelfIllum != 0)
             ? uAlpha
             : (baseSample.a * uAlpha);
 

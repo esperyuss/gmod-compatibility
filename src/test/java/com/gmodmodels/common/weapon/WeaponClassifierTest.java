@@ -1,18 +1,24 @@
 package com.gmodmodels.common.weapon;
 
+import com.gmodmodels.animation.WeaponArmRetargeter;
+import com.gmodmodels.api.SourceModelDescriptor;
 import com.gmodmodels.api.SourceModelMetadata;
 import com.gmodmodels.api.SourceSequenceEvent;
 import com.gmodmodels.api.SourceSequenceMeta;
 import com.gmodmodels.api.WeaponCategory;
+import com.gmodmodels.source.SourceModelManager;
 import com.gmodmodels.source.gma.WorkshopGmaImporter;
 import com.gmodmodels.source.mdl.MdlParser;
 import com.gmodmodels.source.model.LoadedSourceModel;
 import com.gmodmodels.source.model.SourceAttachment;
 import com.gmodmodels.source.model.SourceBone;
+import com.gmodmodels.source.model.SourceMaterial;
 import com.gmodmodels.source.model.SourceSequence;
+import com.gmodmodels.source.vfs.SourceVfs;
 import org.joml.Matrix4f;
 import org.joml.Quaternionf;
 import org.joml.Vector3f;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -276,6 +282,83 @@ class WeaponClassifierTest {
         assertEquals(1, meta.events().size());
         assertEquals(5004, meta.events().get(0).eventId());
         assertEquals("Test.Fire", meta.events().get(0).options());
+    }
+
+    @Test
+    void luaParserHandlesModelWrapperForViewAndWorldModel() {
+        String lua = """
+                SWEP.PrintName = "Petition"
+                SWEP.ViewModel = Model("models/postal/c_petition.mdl")
+                SWEP.UseHands = true
+                SWEP.WorldModel = Model("models/postal/clipboard.mdl")
+                """;
+        WeaponLuaHints hints = WeaponLuaHints.parse("lua/weapons/weapon_postalpetition/shared.lua", lua);
+        assertTrue(hints.isPresent());
+        assertEquals("Petition", hints.printName());
+        assertEquals("models/postal/c_petition.mdl", hints.viewModel());
+        assertEquals("models/postal/clipboard.mdl", hints.worldModel());
+        assertTrue(hints.useHands());
+    }
+
+    @Test
+    void loadsRealPostalPetitionAddonWithoutCheckerboardDummyArms() throws IOException {
+        Path realGma = resolveOptionalPostalPetitionGma();
+        Assumptions.assumeTrue(realGma != null, "Postal 2 Petition GMA path not provided via property/env var");
+
+        Path stageDir = tempDir.resolve("postal_petition");
+        Files.createDirectories(stageDir);
+        Files.copy(realGma, stageDir.resolve(realGma.getFileName()));
+
+        for (boolean autoMountSteam : new boolean[]{false, true}) {
+            SourceVfs vfs = new SourceVfs(stageDir, autoMountSteam);
+            SourceModelManager manager = new SourceModelManager(vfs);
+
+            SourceModelDescriptor vmDesc = manager.listModels().stream()
+                    .filter(d -> d.modelId().contains("c_petition"))
+                    .findFirst()
+                    .orElse(null);
+            assertNotNull(vmDesc, "Expected c_petition in Postal 2 Petition GMA (autoMount=" + autoMountSteam + ")");
+
+            LoadedSourceModel vm = manager.getOrLoad(vmDesc.modelId());
+            assertNotNull(vm);
+            assertTrue(vm.materials().size() >= 2);
+
+            SourceMaterial dummyArmMat = vm.materials().get(0);
+            SourceMaterial clipboardMat = vm.materials().get(1);
+            assertTrue(dummyArmMat.isInvisible(),
+                    "warp1_warp dummy arm material must be invisible (autoMount=" + autoMountSteam + ")");
+            assertNotNull(clipboardMat.baseTexture(),
+                    "clipboard_timb material must resolve its 1024x1024 texture");
+            assertFalse(clipboardMat.isInvisible(),
+                    "clipboard_timb material must remain visible");
+
+            assertFalse(WeaponArmRetargeter.hasBakedArmMeshes(vm),
+                    "Invisible dummy HEV arms must not count as baked arms");
+            assertTrue(WeaponArmRetargeter.hasRetargetableArms(vm),
+                    "c_petition skeleton must still retarget onto playermodel arms");
+
+            WeaponLuaHints hints = manager.getWeaponLuaHints(vm.modelId());
+            assertNotNull(hints, "WeaponLuaHints must resolve SWEP.ViewModel = Model(...)");
+            assertEquals("Petition", hints.printName());
+            assertEquals("models/postal/c_petition.mdl", hints.viewModel());
+            assertEquals("models/postal/clipboard.mdl", hints.worldModel());
+            assertTrue(hints.useHands());
+        }
+    }
+
+    private static Path resolveOptionalPostalPetitionGma() {
+        for (String raw : new String[]{
+                System.getProperty("gmodmodels.test.postalPetitionGma"),
+                System.getenv("GMODMODELS_TEST_POSTAL_PETITION_GMA")
+        }) {
+            if (raw != null && !raw.isBlank()) {
+                Path p = Path.of(raw.trim());
+                if (Files.isRegularFile(p)) {
+                    return p;
+                }
+            }
+        }
+        return null;
     }
 
     private static void writeCString(byte[] bytes, int off, String text) {
