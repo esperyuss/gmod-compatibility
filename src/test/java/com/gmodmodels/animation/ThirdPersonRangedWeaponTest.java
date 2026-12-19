@@ -3,10 +3,12 @@ package com.gmodmodels.animation;
 import com.gmodmodels.animation.ValveBipedMapper.MappedSkeleton;
 import com.gmodmodels.animation.ValveBipedMapper.ValveBipedBone;
 import com.gmodmodels.api.EntityAnimInput;
+import com.gmodmodels.api.GModWeaponConfig;
 import com.gmodmodels.api.ModelAppearanceConfig;
 import com.gmodmodels.api.ModelPoseResult;
 import com.gmodmodels.api.WeaponAnimSlot;
 import com.gmodmodels.common.entity.GModProjectileEntity;
+import com.gmodmodels.common.weapon.TfaSwepData;
 import com.gmodmodels.source.SourceModelManager;
 import com.gmodmodels.source.model.LoadedSourceModel;
 import com.gmodmodels.source.model.SourceBone;
@@ -239,6 +241,36 @@ class ThirdPersonRangedWeaponTest {
                     shortName + " idle barrel should point forward & level, got " + idleBarrel);
             assertTrue(idleGunTop.y > 0.85f,
                     shortName + " idle gun top (-Z_hand) should point UP (no sideways roll), got " + idleGunTop);
+
+            // These w_ files place the flash bone directly at the hand. The visible front
+            // rim is different for each model, even though all their attachments read (0,0,0).
+            String worldName = switch (shortName) {
+                case "v_deagle" -> "w_falcon357";
+                case "v_rlx9157" -> "w_rlx";
+                default -> "w_" + shortName.substring(2);
+            };
+            var config = GModWeaponConfig.DEFAULT.withModelId(weaponId)
+                    .withWorldModelId(weaponId.replace(shortName, worldName));
+            var held = ThirdPersonWeaponPose.onSourcePlayer(manager, config, TfaSwepData.EMPTY,
+                    weapon, idleSrc, playerModel, idleTp, true, 1, 0, 0);
+            assertNotNull(held);
+            assertEquals(config.worldModelId(), held.model().modelId());
+            Vector3f muzzle = WeaponMuzzle.resolve(held.model(), held.pose(), config);
+            assertNotNull(muzzle, shortName);
+            Vector3f hand = idleTp.worldBoneMatrices()[pRHand].getTranslation(new Vector3f());
+            float forward = held.transform().transformPosition(muzzle).sub(hand).dot(idleBarrel);
+            assertTrue(forward > 0.25f && forward < 1.10f, shortName + " muzzle distance " + forward);
+            if ("v_aw50".equals(shortName)) {
+                assertEquals(39.3f * 0.0254f, forward, 0.01f);
+            } else if ("v_deagle".equals(shortName)) {
+                assertEquals(12.12f * 0.0254f, forward, 0.01f);
+            }
+            ModelPoseResult firstPerson = playback.evaluatePose(weapon, 1.0f, true);
+            Vector3f firstMuzzle = WeaponMuzzle.resolve(weapon, firstPerson, config);
+            assertNotNull(firstMuzzle, shortName);
+            assertTrue(firstMuzzle.z < -0.1f, shortName + " camera muzzle " + firstMuzzle);
+            assertTrue(firstMuzzle.equals(firstPerson.getAttachmentMatrix(weapon, "muzzle")
+                    .getTranslation(new Vector3f()), 1.0e-4f), shortName);
 
             // 2. PRIMARY_ATTACK peak recoil (near start of firing clip)
             assertTrue(playback.triggerPrimaryAttack(false), shortName + " must play primary attack");

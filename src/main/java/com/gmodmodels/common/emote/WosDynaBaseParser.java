@@ -691,7 +691,7 @@ public final class WosDynaBaseParser {
      * Strips Lua ({@code --}, {@code --[[...]]}) and GLua ({@code //}, {@code /*...*&#47;}) comments
      * while preserving line breaks and string literals.
      */
-    static String stripCommentsPreservingStrings(String src) {
+    public static String stripCommentsPreservingStrings(String src) {
         StringBuilder out = new StringBuilder(src.length());
         int n = src.length();
         int i = 0;

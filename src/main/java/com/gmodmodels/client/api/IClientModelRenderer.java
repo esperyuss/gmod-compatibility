@@ -24,6 +24,29 @@ public interface IClientModelRenderer {
             float partialTick
     );
 
+    /**
+     * Renders the GUI 3D preview with an additional camera-space translation (pan) in the X, Y and
+     * Z axes. Default implementation ignores the pan and delegates to the legacy overload for
+     * compatibility.
+     */
+    default void renderGuiPreview(
+            GuiGraphics graphics,
+            int x,
+            int y,
+            int width,
+            int height,
+            float yawDeg,
+            float pitchDeg,
+            float zoom,
+            float panX,
+            float panY,
+            float panZ,
+            ModelAppearanceConfig config,
+            float partialTick
+    ) {
+        renderGuiPreview(graphics, x, y, width, height, yawDeg, pitchDeg, zoom, config, partialTick);
+    }
+
     void invalidateGpuCaches();
 
     EntityRenderer<Entity> createFigureRenderer(EntityRendererProvider.Context context);

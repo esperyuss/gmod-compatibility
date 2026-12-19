@@ -499,6 +499,62 @@ class FirstPersonWeaponArmsTest {
         return new SourceMesh(matIdx, pos, norm, tang, uv, bids, bw, indices, List.of());
     }
 
+    @Test
+    void anchorUnmatchedTorsoAncestorsKeepsFullSpineAndDummySpine4AttachedToShoulders() {
+        List<SourceBone> raw = new ArrayList<>();
+        int pelvis = addBone(raw, "ValveBiped.Bip01_Pelvis", -1, new Vector3f(0, -0.5f, 38.5f), new Quaternionf());
+        int spine = addBone(raw, "ValveBiped.Bip01_Spine", pelvis, new Vector3f(0, 3.3f, -3.0f), new Quaternionf());
+        int spine1 = addBone(raw, "ValveBiped.Bip01_Spine1", spine, new Vector3f(4.0f, 0, 0), new Quaternionf());
+        int spine2 = addBone(raw, "ValveBiped.Bip01_Spine2", spine1, new Vector3f(3.5f, 0, 0), new Quaternionf());
+        int spine4 = addBone(raw, "ValveBiped.Bip01_Spine4", spine2, new Vector3f(8.9f, 0, 0), new Quaternionf());
+        int rClav = addBone(raw, "ValveBiped.Bip01_R_Clavicle", spine4, new Vector3f(2.0f, 1.0f, -1.9f), new Quaternionf());
+        int rUpper = addBone(raw, "ValveBiped.Bip01_R_UpperArm", rClav, new Vector3f(6.0f, 0, 0), new Quaternionf());
+        int lClav = addBone(raw, "ValveBiped.Bip01_L_Clavicle", spine4, new Vector3f(2.0f, 1.0f, 1.9f), new Quaternionf());
+        int lUpper = addBone(raw, "ValveBiped.Bip01_L_UpperArm", lClav, new Vector3f(6.0f, 0, 0), new Quaternionf());
+        List<SourceBone> bones = finalizePoseToBone(raw);
+
+        float s = WeaponAnimPlaybackState.SOURCE_UNITS_TO_METERS;
+        Quaternionf vmRot = new Quaternionf().rotateY((float) Math.toRadians(20.0));
+
+        // Case 1: Only UpperArm..Hand matched (like MW22 vm_iw9_la700), Clavicle and entire Spine chain missing
+        Matrix4f[] worldUpperOnly = new Matrix4f[bones.size()];
+        BitSet includedArms = new BitSet();
+        includedArms.set(rUpper);
+        includedArms.set(lUpper);
+        worldUpperOnly[rUpper] = new Matrix4f().translationRotateScale(new Vector3f(0.18f, -0.20f, -0.10f), vmRot, s);
+        worldUpperOnly[lUpper] = new Matrix4f().translationRotateScale(new Vector3f(-0.18f, -0.20f, -0.10f), vmRot, s);
+
+        FirstPersonWeaponArms.anchorUnmatchedTorsoAncestors(bones, includedArms, worldUpperOnly, null, s);
+        for (int b : new int[]{rClav, lClav, spine4, spine2, spine1, spine, pelvis}) {
+            assertNotNull(worldUpperOnly[b], "Expected bone anchored: " + bones.get(b).name());
+        }
+        float expectedUpperToSpine2 = new Matrix4f(bones.get(rUpper).poseToBone()).invert().getTranslation(new Vector3f())
+                .distance(new Matrix4f(bones.get(spine2).poseToBone()).invert().getTranslation(new Vector3f())) * s;
+        float actualUpperToSpine2 = worldUpperOnly[rUpper].getTranslation(new Vector3f())
+                .distance(worldUpperOnly[spine2].getTranslation(new Vector3f()));
+        assertTrue(actualUpperToSpine2 < expectedUpperToSpine2 + 0.25f,
+                "Spine2 drifted too far from UpperArm: " + actualUpperToSpine2 + " vs bind " + expectedUpperToSpine2);
+
+        // Case 2: Dummy zeroed Spine4 far from clavicles (like c_battlebat) must be re-anchored behind shoulders
+        Matrix4f[] worldDummySpine = new Matrix4f[bones.size()];
+        worldDummySpine[spine4] = new Matrix4f().translationRotateScale(new Vector3f(0.0f, 1.5f, 0.0f), new Quaternionf(), s);
+        worldDummySpine[rClav] = new Matrix4f().translationRotateScale(new Vector3f(0.05f, -0.20f, -0.10f), vmRot, s);
+        worldDummySpine[lClav] = new Matrix4f().translationRotateScale(new Vector3f(-0.05f, -0.20f, -0.10f), vmRot, s);
+        worldDummySpine[rUpper] = new Matrix4f().translationRotateScale(new Vector3f(0.18f, -0.20f, -0.10f), vmRot, s);
+        worldDummySpine[lUpper] = new Matrix4f().translationRotateScale(new Vector3f(-0.18f, -0.20f, -0.10f), vmRot, s);
+
+        FirstPersonWeaponArms.anchorUnmatchedTorsoAncestors(bones, includedArms, worldDummySpine, null, s);
+        float spine4ToRClav = worldDummySpine[spine4].getTranslation(new Vector3f())
+                .distance(worldDummySpine[rClav].getTranslation(new Vector3f()));
+        assertTrue(spine4ToRClav < 0.20f,
+                "Dummy Spine4 should be re-anchored near shoulders, got dist=" + spine4ToRClav);
+        assertNotNull(worldDummySpine[spine2]);
+        assertNotNull(worldDummySpine[spine1]);
+        assertTrue(worldDummySpine[spine2].getTranslation(new Vector3f()).y < 0.30f,
+                "Spine2 must stay near shoulders instead of above camera, got y="
+                        + worldDummySpine[spine2].getTranslation(new Vector3f()).y);
+    }
+
     private static SourceMesh makeCombinedMesh(int boneA, int vertsA, int boneB, int vertsB) {
         int total = vertsA + vertsB;
         float[] pos = new float[total * 3];

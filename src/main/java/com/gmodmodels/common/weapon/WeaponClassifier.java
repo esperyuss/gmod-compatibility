@@ -449,6 +449,26 @@ public final class WeaponClassifier {
         return "";
     }
 
+    /** A spawned figure has no item type. Check its Source asset, including SWEPs outside models/weapons. */
+    public static boolean isWeaponAsset(@Nullable ISourceModelManager manager, String modelId) {
+        SourceVfs vfs = manager != null ? manager.getVfs() : null;
+        String path = vfs != null ? vfs.findMdlVirtualPath(modelId) : null;
+        String norm = "/" + SourceVfs.normalize(path != null ? path : modelId);
+        String file = norm.substring(norm.lastIndexOf('/') + 1);
+        if (norm.contains("/weapons/") || norm.contains("/weapon/") || file.startsWith("weapon_")
+                || file.startsWith("w_") || file.startsWith("v_") || file.startsWith("c_")) {
+            return true;
+        }
+        if (norm.contains("/player/") || norm.contains("/players/")) {
+            return false;
+        }
+        if (RANGED_NAME_PATTERN.matcher(file).find() || MELEE_NAME_PATTERN.matcher(file).find()) {
+            return true;
+        }
+        WeaponLuaHints hints = manager != null ? manager.getWeaponLuaHints(modelId) : null;
+        return hints != null && hints.isPresent();
+    }
+
     public static boolean isLikelyWorldModel(@Nullable String modelId, @Nullable String mdlVirtualPath) {
         String candidate = (mdlVirtualPath != null && !mdlVirtualPath.isBlank()) ? mdlVirtualPath : modelId;
         if (candidate == null || candidate.isBlank()) {

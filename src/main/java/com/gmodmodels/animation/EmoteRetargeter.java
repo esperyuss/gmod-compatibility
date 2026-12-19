@@ -110,6 +110,42 @@ public final class EmoteRetargeter {
     // -------------------------------------------------------------------------
 
     /**
+     * Returns an {@link EmoteDefinition} with {@code looping} overridden to the requested mode.
+     *
+     * <p>When forcing one-shot playback ({@code looping == false}), ActMod intro-loop fields
+     * ({@code introTimeSec}, {@code loopResetTimeSec}, {@code loopStartCycle}) are cleared so
+     * {@link #computeEmoteSampleTime} and {@link #isOneShotFinished} treat it as a clean one-shot.
+     */
+    public static @Nullable EmoteDefinition withLoopOverride(@Nullable EmoteDefinition def, boolean looping) {
+        if (def == null) {
+            return null;
+        }
+        if (def.looping() == looping) {
+            return def;
+        }
+        return new EmoteDefinition(
+                def.id(),
+                def.displayName(),
+                def.category(),
+                def.mdlPath(),
+                def.sequenceName(),
+                looping,
+                looping ? def.introTimeSec() : 0.0f,
+                looping ? def.loopResetTimeSec() : 0.0f,
+                looping ? def.loopStartCycle() : 0.0f,
+                def.traversal(),
+                def.moveSpeed(),
+                def.walkSequenceName(),
+                def.soundStartPath(),
+                def.soundLoopPath(),
+                def.soundStartExtraPath(),
+                def.soundStartExtraDelaySec(),
+                def.iconPath(),
+                def.builtinProcedural()
+        );
+    }
+
+    /**
      * Computes the effective sequence sample time (seconds) for an emote at {@code elapsedSeconds}.
      *
      * <p>Supports ActMod intro-then-loop schedules ({@code introTimeSec / loopResetTimeSec / loopStartCycle}),

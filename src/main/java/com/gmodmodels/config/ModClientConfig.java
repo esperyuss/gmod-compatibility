@@ -11,6 +11,7 @@ public final class ModClientConfig {
     private static final ModConfigSpec.Builder BUILDER = new ModConfigSpec.Builder();
 
     public static final ModConfigSpec.EnumValue<MissingModelFallback> missingModelFallback;
+    public static final ModConfigSpec.EnumValue<ModLanguage> language;
     public static final ModConfigSpec.BooleanValue forceVanillaShaderFallback;
     public static final ModConfigSpec.BooleanValue enableJiggleBones;
     public static final ModConfigSpec.BooleanValue enableFacialFlexes;
@@ -37,6 +38,11 @@ public final class ModClientConfig {
     public static final ModConfigSpec SPEC;
 
     static {
+        language = BUILDER
+                .comment("Interface language used by GMod Models (independent of Minecraft's global language).")
+                .translation("gmodmodels.configuration.language")
+                .defineEnum("language", ModLanguage.EN_US);
+
         BUILDER.push("rendering");
         missingModelFallback = BUILDER
                 .comment("Fallback rendering behavior when a configured Source model ID cannot be resolved.")
@@ -125,6 +131,28 @@ public final class ModClientConfig {
     public static void saveSafe() {
         try {
             SPEC.save();
+        } catch (IllegalStateException | NullPointerException ignored) {
+        }
+    }
+
+    /**
+     * Reads the configured mod language, falling back to English when the config is not bound yet.
+     */
+    public static ModLanguage getLanguage() {
+        try {
+            ModLanguage value = language.get();
+            return value != null ? value : ModLanguage.DEFAULT;
+        } catch (IllegalStateException | NullPointerException ignored) {
+            return ModLanguage.DEFAULT;
+        }
+    }
+
+    /**
+     * Writes the mod language into the config spec without saving to disk.
+     */
+    public static void setLanguage(ModLanguage value) {
+        try {
+            language.set(value != null ? value : ModLanguage.DEFAULT);
         } catch (IllegalStateException | NullPointerException ignored) {
         }
     }

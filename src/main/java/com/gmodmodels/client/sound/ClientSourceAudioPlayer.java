@@ -4,6 +4,7 @@ import com.gmodmodels.api.ISourceModelManager;
 import com.gmodmodels.api.SourceSequenceEvent;
 import com.gmodmodels.api.WeaponAnimSlot;
 import com.gmodmodels.common.emote.EmoteCatalog;
+import com.gmodmodels.common.nextbot.NextbotCatalog;
 import com.gmodmodels.common.weapon.TfaSwepData;
 import com.gmodmodels.common.weapon.WeaponClassifier;
 import com.gmodmodels.common.weapon.WeaponLuaHints;
@@ -53,7 +54,7 @@ public final class ClientSourceAudioPlayer {
 
     private static final int MAX_SOURCES = 16;
     private static final int MAX_CACHED_BUFFERS = 256;
-    private static final int MAX_EMOTE_CACHED_BUFFERS = 8;
+    private static final int MAX_EMOTE_CACHED_BUFFERS = 16;
     private static final int MAX_DECODED_AUDIO_BYTES = 64 * 1024 * 1024;
     private static final int BUFFER_MISSING = -1;
     private static final float DEFAULT_EVENT_VOLUME = 0.85f;
@@ -72,7 +73,9 @@ public final class ClientSourceAudioPlayer {
             int bufferId,
             String virtualPath,
             boolean looping,
-            boolean spatial
+            boolean spatial,
+            float maxDistance,
+            boolean useOpenAlRolloff
     ) {
     }
 
@@ -84,6 +87,7 @@ public final class ClientSourceAudioPlayer {
 
     private long activeContextHandle = 0L;
     private int roundRobinCursor = 0;
+    private boolean emoteAudioPaused;
 
     private ClientSourceAudioPlayer() {
     }
@@ -319,6 +323,27 @@ public final class ClientSourceAudioPlayer {
     }
 
     /**
+     * Clamps an emote playback speed into a safe OpenAL pitch multiplier in {@code [0.5, 2.0]}.
+     */
+    public static float sanitizeEmotePitch(float pitch) {
+        if (!Float.isFinite(pitch)) {
+            return 1.0f;
+        }
+        return Math.max(0.5f, Math.min(2.0f, pitch));
+    }
+
+    /**
+     * Sanitizes a spatial audio max-distance range in blocks, falling back to
+     * {@value #EMOTE_SPATIAL_MAX_DISTANCE} for invalid or non-finite inputs.
+     */
+    public static float sanitizeMaxDistance(float maxDistance) {
+        if (!Float.isFinite(maxDistance) || maxDistance <= 0.0f) {
+            return EMOTE_SPATIAL_MAX_DISTANCE;
+        }
+        return Math.max(1.0f, Math.min(256.0f, maxDistance));
+    }
+
+    /**
      * Computes a clamped linear distance attenuation factor in {@code [0, 1]}:
      * {@code 1.0} at {@code distance <= 0}, {@code 0.5} at {@code maxDistance / 2}, and {@code 0.0}
      * at {@code distance >= maxDistance} or for non-finite / invalid inputs.
@@ -411,6 +436,81 @@ public final class ClientSourceAudioPlayer {
             boolean isLocalPlayer,
             float volumeMultiplier
     ) {
+        startEmoteAudio(entityId, virtualPath, loop, seekSeconds, worldPos, isLocalPlayer, volumeMultiplier, 1.0f);
+    }
+
+    /**
+     * Starts an emote audio track ({@code .wav}, {@code .ogg}, or {@code .mp3}) on a dedicated OpenAL source,
+     * with custom pitch multiplier, seeking to {@code seekSeconds} and configuring 3D spatialization for
+     * remote entities.
+     */
+    public synchronized void startEmoteAudio(
+            int entityId,
+            @Nullable String virtualPath,
+            boolean loop,
+            float seekSeconds,
+            @Nullable Vec3 worldPos,
+            boolean isLocalPlayer,
+            float volumeMultiplier,
+            float pitch
+    ) {
+        startEmoteAudioInternal(
+                entityId,
+                virtualPath,
+                loop,
+                seekSeconds,
+                worldPos,
+                isLocalPlayer,
+                volumeMultiplier,
+                pitch,
+                EMOTE_SPATIAL_MAX_DISTANCE,
+                true
+        );
+    }
+
+    /**
+     * Starts a looping or one-shot audio track ({@code .wav}, {@code .ogg}, or {@code .mp3}) on a
+     * dedicated OpenAL source with a custom linear spatial attenuation {@code maxDistance}.
+     * Uses {@code AL_ROLLOFF_FACTOR = 0} with manual linear gain attenuation so 3D directional
+     * panning remains intact without double-attenuating long-range tracks (e.g. Nextbot chase audio).
+     */
+    public synchronized void startEmoteAudio(
+            int entityId,
+            @Nullable String virtualPath,
+            boolean loop,
+            float seekSeconds,
+            @Nullable Vec3 worldPos,
+            boolean isLocalPlayer,
+            float volumeMultiplier,
+            float pitch,
+            float maxDistance
+    ) {
+        startEmoteAudioInternal(
+                entityId,
+                virtualPath,
+                loop,
+                seekSeconds,
+                worldPos,
+                isLocalPlayer,
+                volumeMultiplier,
+                pitch,
+                maxDistance,
+                false
+        );
+    }
+
+    private void startEmoteAudioInternal(
+            int entityId,
+            @Nullable String virtualPath,
+            boolean loop,
+            float seekSeconds,
+            @Nullable Vec3 worldPos,
+            boolean isLocalPlayer,
+            float volumeMultiplier,
+            float pitch,
+            float maxDistance,
+            boolean useOpenAlRolloff
+    ) {
         stopEmoteAudio(entityId);
         if (virtualPath == null || virtualPath.isBlank()) {
             return;
@@ -430,6 +530,7 @@ public final class ClientSourceAudioPlayer {
             return;
         }
 
+        float effectiveMaxDistance = sanitizeMaxDistance(maxDistance);
         float effectiveSeek = 0.0f;
         if (Float.isFinite(seekSeconds) && seekSeconds > 0.05f) {
             float dur = cached.durationSeconds();
@@ -454,7 +555,7 @@ public final class ClientSourceAudioPlayer {
         float distanceFactor = 1.0f;
         if (spatial) {
             double dist = computeListenerDistance(worldPos);
-            distanceFactor = computeDistanceAttenuation(dist, EMOTE_SPATIAL_MAX_DISTANCE);
+            distanceFactor = computeDistanceAttenuation(dist, effectiveMaxDistance);
         }
         float effectiveGain = computeEmoteEffectiveGain(volumeMultiplier) * distanceFactor;
 
@@ -471,16 +572,16 @@ public final class ClientSourceAudioPlayer {
                 AL10.alSourcei(sourceId, AL10.AL_SOURCE_RELATIVE, AL10.AL_FALSE);
                 AL10.alSource3f(sourceId, AL10.AL_POSITION, (float) worldPos.x, (float) worldPos.y, (float) worldPos.z);
                 AL10.alSourcef(sourceId, AL10.AL_REFERENCE_DISTANCE, EMOTE_SPATIAL_REFERENCE_DISTANCE);
-                AL10.alSourcef(sourceId, AL10.AL_MAX_DISTANCE, EMOTE_SPATIAL_MAX_DISTANCE);
-                AL10.alSourcef(sourceId, AL10.AL_ROLLOFF_FACTOR, SPATIAL_ROLLOFF_FACTOR);
+                AL10.alSourcef(sourceId, AL10.AL_MAX_DISTANCE, effectiveMaxDistance);
+                AL10.alSourcef(sourceId, AL10.AL_ROLLOFF_FACTOR, useOpenAlRolloff ? SPATIAL_ROLLOFF_FACTOR : 0.0f);
             } else {
                 AL10.alSourcei(sourceId, AL10.AL_SOURCE_RELATIVE, AL10.AL_TRUE);
                 AL10.alSource3f(sourceId, AL10.AL_POSITION, 0.0f, 0.0f, 0.0f);
                 AL10.alSourcef(sourceId, AL10.AL_REFERENCE_DISTANCE, 1.0f);
-                AL10.alSourcef(sourceId, AL10.AL_MAX_DISTANCE, EMOTE_SPATIAL_MAX_DISTANCE);
+                AL10.alSourcef(sourceId, AL10.AL_MAX_DISTANCE, effectiveMaxDistance);
                 AL10.alSourcef(sourceId, AL10.AL_ROLLOFF_FACTOR, 0.0f);
             }
-            AL10.alSourcef(sourceId, AL10.AL_PITCH, 1.0f);
+            AL10.alSourcef(sourceId, AL10.AL_PITCH, sanitizeEmotePitch(pitch));
             AL10.alSourcef(sourceId, AL10.AL_GAIN, effectiveGain);
             if (effectiveSeek > 0.05f) {
                 AL10.alSourcef(sourceId, AL11.AL_SEC_OFFSET, effectiveSeek);
@@ -491,11 +592,77 @@ public final class ClientSourceAudioPlayer {
                 deleteSourceSafe(sourceId);
                 return;
             }
-            activeEmoteSources.put(entityId, new ActiveEmoteAudio(sourceId, cached.bufferId(), normalizedPath, loop, spatial));
+            if (emoteAudioPaused) {
+                AL10.alSourcePause(sourceId);
+            }
+            activeEmoteSources.put(
+                    entityId,
+                    new ActiveEmoteAudio(sourceId, cached.bufferId(), normalizedPath, loop, spatial, effectiveMaxDistance, useOpenAlRolloff)
+            );
         } catch (Throwable ignored) {
             if (sourceId > 0) {
                 deleteSourceSafe(sourceId);
             }
+        }
+    }
+
+    /**
+     * Plays a one-shot 3D spatialized Nextbot sound (jump/taunt) on the bounded pooled OpenAL
+     * source pool, downmixing stereo buffers to mono and attenuating linearly over {@code maxDistance}.
+     * Silently returns {@code false} if paused, muted, out of range, or the asset is missing.
+     */
+    public synchronized boolean playNextbotOneShot(
+            @Nullable String virtualPath,
+            @Nullable Vec3 worldPos,
+            float volumeMultiplier,
+            float maxDistance,
+            float pitch
+    ) {
+        if (emoteAudioPaused || virtualPath == null || virtualPath.isBlank() || worldPos == null) {
+            return false;
+        }
+        if (!ensureValidOpenAlContext()) {
+            return false;
+        }
+        String normalizedPath = normalizeSoundVfsPath(virtualPath);
+        if (normalizedPath.isEmpty()) {
+            return false;
+        }
+        float effectiveMaxDistance = sanitizeMaxDistance(maxDistance);
+        double dist = computeListenerDistance(worldPos);
+        if (!Double.isFinite(dist) || dist > effectiveMaxDistance) {
+            return false;
+        }
+        float distanceFactor = computeDistanceAttenuation(dist, effectiveMaxDistance);
+        float effectiveGain = computeEmoteEffectiveGain(volumeMultiplier) * distanceFactor;
+        if (effectiveGain <= 0.001f) {
+            return false;
+        }
+        CachedEmoteBuffer cached = getOrLoadEmoteBuffer(normalizedPath, true);
+        if (cached == null || cached.bufferId() <= 0) {
+            return false;
+        }
+        int sourceId = acquireSource();
+        if (sourceId <= 0) {
+            return false;
+        }
+        try {
+            clearAlErrors();
+            AL10.alSourceStop(sourceId);
+            AL10.alSourcei(sourceId, AL10.AL_BUFFER, 0);
+            AL10.alSourcei(sourceId, AL10.AL_BUFFER, cached.bufferId());
+            AL10.alSourcei(sourceId, AL10.AL_LOOPING, AL10.AL_FALSE);
+            AL10.alSourcei(sourceId, AL10.AL_SOURCE_RELATIVE, AL10.AL_FALSE);
+            AL10.alSource3f(sourceId, AL10.AL_POSITION, (float) worldPos.x, (float) worldPos.y, (float) worldPos.z);
+            AL10.alSourcef(sourceId, AL10.AL_REFERENCE_DISTANCE, EMOTE_SPATIAL_REFERENCE_DISTANCE);
+            AL10.alSourcef(sourceId, AL10.AL_MAX_DISTANCE, effectiveMaxDistance);
+            AL10.alSourcef(sourceId, AL10.AL_ROLLOFF_FACTOR, 0.0f);
+            AL10.alSourcef(sourceId, AL10.AL_GAIN, effectiveGain);
+            AL10.alSourcef(sourceId, AL10.AL_PITCH, sanitizeEmotePitch(pitch));
+            AL10.alSourcePlay(sourceId);
+            return AL10.alGetError() == AL10.AL_NO_ERROR;
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 
@@ -508,6 +675,46 @@ public final class ClientSourceAudioPlayer {
             @Nullable Vec3 worldPos,
             boolean isLocalPlayer,
             float volumeMultiplier
+    ) {
+        updateEmoteAudio(entityId, worldPos, isLocalPlayer, volumeMultiplier, 1.0f);
+    }
+
+    /**
+     * Updates 3D position, 24-block distance attenuation, pitch multiplier, and live Minecraft/preferences
+     * volume for an active emote audio source.
+     */
+    public synchronized void updateEmoteAudio(
+            int entityId,
+            @Nullable Vec3 worldPos,
+            boolean isLocalPlayer,
+            float volumeMultiplier,
+            float pitch
+    ) {
+        updateEmoteAudioInternal(entityId, worldPos, isLocalPlayer, volumeMultiplier, pitch, null);
+    }
+
+    /**
+     * Updates 3D position, custom linear attenuation {@code maxDistance}, pitch multiplier, and live
+     * Minecraft/preferences volume for an active emote or Nextbot audio source.
+     */
+    public synchronized void updateEmoteAudio(
+            int entityId,
+            @Nullable Vec3 worldPos,
+            boolean isLocalPlayer,
+            float volumeMultiplier,
+            float pitch,
+            float maxDistance
+    ) {
+        updateEmoteAudioInternal(entityId, worldPos, isLocalPlayer, volumeMultiplier, pitch, maxDistance);
+    }
+
+    private void updateEmoteAudioInternal(
+            int entityId,
+            @Nullable Vec3 worldPos,
+            boolean isLocalPlayer,
+            float volumeMultiplier,
+            float pitch,
+            @Nullable Float maxDistanceOverride
     ) {
         ActiveEmoteAudio active = activeEmoteSources.get(entityId);
         if (active == null) {
@@ -523,15 +730,33 @@ public final class ClientSourceAudioPlayer {
                 deleteSourceSafe(active.sourceId());
                 return;
             }
+            float effectiveMaxDistance = maxDistanceOverride != null
+                    ? sanitizeMaxDistance(maxDistanceOverride)
+                    : active.maxDistance();
+            if (maxDistanceOverride != null && Float.compare(effectiveMaxDistance, active.maxDistance()) != 0) {
+                AL10.alSourcef(active.sourceId(), AL10.AL_MAX_DISTANCE, effectiveMaxDistance);
+                AL10.alSourcef(active.sourceId(), AL10.AL_ROLLOFF_FACTOR, 0.0f);
+                active = new ActiveEmoteAudio(
+                        active.sourceId(),
+                        active.bufferId(),
+                        active.virtualPath(),
+                        active.looping(),
+                        active.spatial(),
+                        effectiveMaxDistance,
+                        false
+                );
+                activeEmoteSources.put(entityId, active);
+            }
             boolean spatial = active.spatial() && !isLocalPlayer && worldPos != null;
             float distanceFactor = 1.0f;
             if (spatial) {
                 AL10.alSource3f(active.sourceId(), AL10.AL_POSITION, (float) worldPos.x, (float) worldPos.y, (float) worldPos.z);
                 double dist = computeListenerDistance(worldPos);
-                distanceFactor = computeDistanceAttenuation(dist, EMOTE_SPATIAL_MAX_DISTANCE);
+                distanceFactor = computeDistanceAttenuation(dist, effectiveMaxDistance);
             }
             float effectiveGain = computeEmoteEffectiveGain(volumeMultiplier) * distanceFactor;
             AL10.alSourcef(active.sourceId(), AL10.AL_GAIN, effectiveGain);
+            AL10.alSourcef(active.sourceId(), AL10.AL_PITCH, sanitizeEmotePitch(pitch));
         } catch (Throwable ignored) {
             // Best-effort live update
         }
@@ -550,9 +775,68 @@ public final class ClientSourceAudioPlayer {
             return false;
         }
         try {
-            return AL10.alGetSourcei(active.sourceId(), AL10.AL_SOURCE_STATE) == AL10.AL_PLAYING;
+            int state = AL10.alGetSourcei(active.sourceId(), AL10.AL_SOURCE_STATE);
+            return state == AL10.AL_PLAYING || state == AL10.AL_PAUSED;
         } catch (Throwable ignored) {
             return false;
+        }
+    }
+
+    /**
+     * Returns whether the custom emote audio subsystem is currently paused because the singleplayer
+     * game is paused.
+     */
+    public synchronized boolean isEmoteAudioPaused() {
+        return emoteAudioPaused;
+    }
+
+    /**
+     * Pauses all currently active emote audio sources and remembers the paused state so newly
+     * started emote sources also begin paused. Mirrors Minecraft's own sound pausing in singleplayer.
+     */
+    public synchronized void pauseAllEmoteAudio() {
+        emoteAudioPaused = true;
+        long currentContext = getCurrentOpenAlContextSafe();
+        if (currentContext == 0L || currentContext != activeContextHandle) {
+            return;
+        }
+        for (ActiveEmoteAudio active : activeEmoteSources.values()) {
+            if (active == null || active.sourceId() <= 0) {
+                continue;
+            }
+            try {
+                if (AL10.alGetSourcei(active.sourceId(), AL10.AL_SOURCE_STATE) == AL10.AL_PLAYING) {
+                    AL10.alSourcePause(active.sourceId());
+                }
+            } catch (Throwable ignored) {
+                // Best-effort pause
+            }
+        }
+    }
+
+    /**
+     * Resumes emote audio sources previously paused by {@link #pauseAllEmoteAudio()}.
+     */
+    public synchronized void resumeAllEmoteAudio() {
+        if (!emoteAudioPaused) {
+            return;
+        }
+        emoteAudioPaused = false;
+        long currentContext = getCurrentOpenAlContextSafe();
+        if (currentContext == 0L || currentContext != activeContextHandle) {
+            return;
+        }
+        for (ActiveEmoteAudio active : activeEmoteSources.values()) {
+            if (active == null || active.sourceId() <= 0) {
+                continue;
+            }
+            try {
+                if (AL10.alGetSourcei(active.sourceId(), AL10.AL_SOURCE_STATE) == AL10.AL_PAUSED) {
+                    AL10.alSourcePlay(active.sourceId());
+                }
+            } catch (Throwable ignored) {
+                // Best-effort resume
+            }
         }
     }
 
@@ -585,6 +869,12 @@ public final class ClientSourceAudioPlayer {
             for (CachedEmoteBuffer cached : emoteBufferCache.values()) {
                 if (cached != null && cached.bufferId() > 0) {
                     try {
+                        for (int sourceId : sourcePool) {
+                            if (sourceId > 0 && AL10.alGetSourcei(sourceId, AL10.AL_BUFFER) == cached.bufferId()) {
+                                AL10.alSourceStop(sourceId);
+                                AL10.alSourcei(sourceId, AL10.AL_BUFFER, 0);
+                            }
+                        }
                         AL10.alDeleteBuffers(cached.bufferId());
                     } catch (Throwable ignored) {
                         // Best-effort cleanup
@@ -594,6 +884,7 @@ public final class ClientSourceAudioPlayer {
         }
         activeEmoteSources.clear();
         emoteBufferCache.clear();
+        emoteAudioPaused = false;
     }
 
     /**
@@ -1418,6 +1709,12 @@ public final class ClientSourceAudioPlayer {
         if ((raw == null || raw.length == 0) && normalizedPath.startsWith("sound/")) {
             raw = EmoteCatalog.getInstance().readAssetBytes(normalizedPath.substring("sound/".length()));
         }
+        if (raw == null || raw.length == 0) {
+            raw = NextbotCatalog.getInstance().readAssetBytes(normalizedPath);
+            if ((raw == null || raw.length == 0) && normalizedPath.startsWith("sound/")) {
+                raw = NextbotCatalog.getInstance().readAssetBytes(normalizedPath.substring("sound/".length()));
+            }
+        }
         DecodedWav decoded = decodeAudioBytes(normalizedPath, raw);
         if (decoded != null && forceMono && decoded.channels() == 2) {
             decoded = downmixPcmToMono(decoded);
@@ -1490,6 +1787,12 @@ public final class ClientSourceAudioPlayer {
                 if (active != null && active.bufferId() == bufferId) {
                     deleteSourceSafe(active.sourceId());
                     it.remove();
+                }
+            }
+            for (int sourceId : sourcePool) {
+                if (sourceId > 0 && AL10.alGetSourcei(sourceId, AL10.AL_BUFFER) == bufferId) {
+                    AL10.alSourceStop(sourceId);
+                    AL10.alSourcei(sourceId, AL10.AL_BUFFER, 0);
                 }
             }
             AL10.alDeleteBuffers(bufferId);

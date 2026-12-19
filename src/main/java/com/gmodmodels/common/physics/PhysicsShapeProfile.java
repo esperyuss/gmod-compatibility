@@ -228,14 +228,14 @@ public final class PhysicsShapeProfile {
                 he.length(),
                 he.y,
                 new Vector3f(0.0f, 1.0f, 0.0f),
-                buildBoxCorners(he),
+                buildHumanoidContactVertices(he),
                 mass,
-                0.22f,
-                0.75f,
-                0.62f,
+                0.16f,
+                0.82f,
+                0.68f,
                 0.06f,
                 0.18f,
-                0.30f
+                0.36f
         );
     }
 
@@ -348,7 +348,7 @@ public final class PhysicsShapeProfile {
         }
         return switch (shapeType) {
             case SPHERE -> radius;
-            case BOX, HUMANOID -> Math.abs(dLocal.x) * halfExtents.x
+            case BOX -> Math.abs(dLocal.x) * halfExtents.x
                     + Math.abs(dLocal.y) * halfExtents.y
                     + Math.abs(dLocal.z) * halfExtents.z;
             case CYLINDER -> {
@@ -357,7 +357,7 @@ public final class PhysicsShapeProfile {
                 yield halfLength * p + radius * perp;
             }
             case CAPSULE -> halfLength * Math.abs(dLocal.dot(principalAxis)) + radius;
-            case CONVEX_POLYHEDRON -> {
+            case HUMANOID, CONVEX_POLYHEDRON -> {
                 if (contactVertices.isEmpty()) {
                     yield Math.abs(dLocal.x) * halfExtents.x
                             + Math.abs(dLocal.y) * halfExtents.y
@@ -465,8 +465,10 @@ public final class PhysicsShapeProfile {
         float sanitizedR = clampExtent(radius);
         float sanitizedHl = clampNonNegative(halfLen, MAX_EXTENT);
 
-        if (type == PhysicsShapeType.BOX || type == PhysicsShapeType.HUMANOID) {
+        if (type == PhysicsShapeType.BOX) {
             verts = buildBoxCorners(sanitizedHe);
+        } else if (type == PhysicsShapeType.HUMANOID) {
+            verts = buildHumanoidContactVertices(sanitizedHe);
         } else if (type == PhysicsShapeType.CYLINDER) {
             verts = buildCylinderRimVertices(sanitizedAxis, sanitizedR, Math.max(MIN_EXTENT, sanitizedHl));
         } else if (type == PhysicsShapeType.CONVEX_POLYHEDRON && tag.contains("ContactVerts", Tag.TAG_LIST)) {
@@ -512,6 +514,30 @@ public final class PhysicsShapeProfile {
             }
         }
         return List.copyOf(corners);
+    }
+
+    /**
+     * 16-point tapered anatomical contact hull (feet, hips/pelvis, chest/shoulders, head crown)
+     * matching real standing and prone silhouettes without empty box corners lifting the body.
+     */
+    private static List<Vector3f> buildHumanoidContactVertices(Vector3f he) {
+        List<Vector3f> verts = new ArrayList<>(16);
+        float footX = he.x * 0.58f;
+        float footZ = he.z * 0.65f;
+        float headX = he.x * 0.52f;
+        float headZ = he.z * 0.62f;
+        float hipY = -he.y * 0.08f;
+        float chestY = he.y * 0.44f;
+
+        for (int sx = -1; sx <= 1; sx += 2) {
+            for (int sz = -1; sz <= 1; sz += 2) {
+                verts.add(new Vector3f(sx * footX, -he.y, sz * footZ));
+                verts.add(new Vector3f(sx * he.x, hipY, sz * he.z));
+                verts.add(new Vector3f(sx * he.x, chestY, sz * he.z));
+                verts.add(new Vector3f(sx * headX, he.y, sz * headZ));
+            }
+        }
+        return List.copyOf(verts);
     }
 
     private static List<Vector3f> buildCylinderRimVertices(Vector3f axis, float r, float hl) {

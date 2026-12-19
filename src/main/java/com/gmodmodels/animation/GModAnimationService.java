@@ -326,7 +326,17 @@ public final class GModAnimationService implements IAnimationService {
         return s != null ? s : AnimationTransitionSettings.DEFAULT;
     }
 
-    private void evaluateBonePose(
+    /** Single simulation sample without advancing a render instance, jiggle physics or facial flexes. */
+    public static ModelPoseResult sampleBodyPose(LoadedSourceModel model, EntityAnimInput input) {
+        Vector3f[] positions = MdlSequencePlayer.allocateBindPositions(model);
+        Quaternionf[] rotations = MdlSequencePlayer.allocateBindRotations(model);
+        evaluateBonePose(model, ValveBipedMapper.mapSkeleton(model.bones()), input,
+                ProceduralBlendWeights.fromRawInput(input), positions, rotations);
+        SolvedSkeleton solved = SkeletonSolver.solve(model, input, positions, rotations);
+        return new ModelPoseResult(solved.skinningMatrices(), solved.worldBoneMatrices(), Map.of());
+    }
+
+    private static void evaluateBonePose(
             LoadedSourceModel model,
             MappedSkeleton rig,
             EntityAnimInput input,

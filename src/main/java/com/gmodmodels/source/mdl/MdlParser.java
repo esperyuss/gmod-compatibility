@@ -324,6 +324,15 @@ public final class MdlParser {
     }
 
     public static ParsedMdl parse(byte[] bytes) throws IOException {
+        return parse(bytes, false);
+    }
+
+    /** Reads the visual layout without decoding animation clips or resolving includes. */
+    public static ParsedMdl parseAppearance(byte[] bytes) throws IOException {
+        return parse(bytes, true);
+    }
+
+    private static ParsedMdl parse(byte[] bytes, boolean appearanceOnly) throws IOException {
         if (bytes == null || bytes.length < 408) {
             throw new IOException("MDL file too small");
         }
@@ -363,6 +372,14 @@ public final class MdlParser {
         int localAttachmentIndex = buf.getInt(244);
         int numFlexDesc = buf.getInt(260);
         int flexDescIndex = buf.getInt(264);
+        if (appearanceOnly && (numBones < 0 || numBones > bytes.length / BONE_STRIDE
+                || numTextures <= 0 || numTextures > bytes.length / TEXTURE_STRIDE
+                || numCdTextures < 0 || numCdTextures > bytes.length / 4
+                || numSkinRef <= 0 || numSkinFamilies <= 0 || (long) numSkinRef * numSkinFamilies > bytes.length / 2
+                || numBodyParts <= 0 || numBodyParts > bytes.length / BODYPART_STRIDE
+                || numFlexDesc < 0 || numFlexDesc > bytes.length / 4)) {
+            throw new IOException("Invalid MDL appearance table sizes");
+        }
         String surfaceProp = readRelativeCString(bytes, buf, 0, 308);
         int keyValueIndex = buf.getInt(312);
         int keyValueSize = buf.getInt(316);
@@ -432,6 +449,9 @@ public final class MdlParser {
             int numModels = buf.getInt(bpOff + 4);
             int base = buf.getInt(bpOff + 8);
             int modelOffset = buf.getInt(bpOff + 12);
+            if (appearanceOnly && (numModels < 0 || numModels > bytes.length / MODEL_STRIDE)) {
+                throw new IOException("Invalid MDL model count");
+            }
 
             List<MdlModel> models = new ArrayList<>(Math.max(0, numModels));
             for (int m = 0; m < numModels; m++) {
@@ -447,6 +467,10 @@ public final class MdlParser {
                 int tangentByteOffset = buf.getInt(mOff + 88);
                 int numEyeballs = buf.getInt(mOff + 100);
                 int eyeballIndex = buf.getInt(mOff + 104);
+                if (appearanceOnly && (numMeshes < 0 || numMeshes > bytes.length / MESH_STRIDE
+                        || numEyeballs < 0 || numEyeballs > bytes.length / EYEBALL_STRIDE)) {
+                    throw new IOException("Invalid MDL mesh or eye count");
+                }
 
                 int vertexBaseIndex = vertexByteOffset / 48;
                 int tangentBaseIndex = tangentByteOffset / 16;
@@ -527,6 +551,17 @@ public final class MdlParser {
                     }
                 }
             }
+        }
+
+        if (appearanceOnly) {
+            if (bodyParts.size() != numBodyParts || textureNames.size() != numTextures
+                    || textureDirs.size() != numCdTextures || skinIndex <= 0
+                    || skinIndex + 2L * numSkinFamilies * numSkinRef > bytes.length) {
+                throw new IOException("Incomplete MDL appearance tables");
+            }
+            return new ParsedMdl(version, checksum, modelName, flags, eyePosition, hullMin, hullMax,
+                    bones, bodyParts, flexDescNames, textureNames, textureDirs, skinFamilies,
+                    List.of(), List.of(), List.of());
         }
 
         // Attachments

@@ -7,16 +7,24 @@ import com.gmodmodels.api.ISourceModelManager;
 import com.gmodmodels.api.ModelAppearanceConfig;
 import com.gmodmodels.api.SourceModelRegistry;
 import com.gmodmodels.api.WeaponAnimSlot;
+import com.gmodmodels.client.ModLanguageManager;
 import com.gmodmodels.client.api.ClientRendererRegistry;
 import com.gmodmodels.client.api.GModClientBridgeRegistry;
 import com.gmodmodels.client.api.IClientModelRenderer;
 import com.gmodmodels.client.api.IGModClientBridge;
 import com.gmodmodels.client.emote.ClientEmoteController;
 import com.gmodmodels.client.gui.EmoteWheelScreen;
+import com.gmodmodels.client.gui.FigureEditorScreen;
 import com.gmodmodels.client.gui.GModModelScreen;
+import com.gmodmodels.client.gui.NextbotBrowserScreen;
+import com.gmodmodels.client.gui.NextbotConfigScreen;
 import com.gmodmodels.client.gui.WorkshopImportScreen;
+import com.gmodmodels.client.nextbot.ClientNextbotAudioController;
 import com.gmodmodels.client.ragdoll.ClientMobRagdollController;
+import com.gmodmodels.client.render.GModNextbotRenderer;
 import com.gmodmodels.client.weapon.ClientWeaponAnimController;
+import com.gmodmodels.common.entity.GModFigureEntity;
+import com.gmodmodels.common.entity.GModNextbotEntity;
 import com.gmodmodels.common.gravity.GravityBeamTracker;
 import com.gmodmodels.common.item.GModGravityGunItem;
 import com.gmodmodels.common.item.GModWeaponItem;
@@ -30,6 +38,7 @@ import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.packs.resources.ResourceManagerReloadListener;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
@@ -42,11 +51,14 @@ import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.EntityRenderersEvent;
 import net.neoforged.neoforge.client.event.InputEvent;
+import net.neoforged.neoforge.client.event.RegisterClientReloadListenersEvent;
 import net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
 import org.jetbrains.annotations.Nullable;
 import org.lwjgl.glfw.GLFW;
+
+import java.util.Locale;
 
 /**
  * Client-side input, keybindings, mouse scroll/click hooks, entity renderer binding, and bridge registration.
@@ -110,12 +122,14 @@ public final class GModClientInputEvents {
     );
 
     private static boolean pendingModelRotationSync;
+    private static volatile String selectedNextbotId = "";
 
     private GModClientInputEvents() {
     }
 
     @SubscribeEvent
     public static void onClientTick(ClientTickEvent.Post event) {
+        ModLanguageManager.ensureInstalled();
         Minecraft mc = Minecraft.getInstance();
         if (mc.player != null && mc.getConnection() != null && pendingModelRotationSync) {
             pendingModelRotationSync = false;
@@ -128,6 +142,7 @@ public final class GModClientInputEvents {
             ClientWeaponAnimController.getInstance().tickLevelPlayers(mc.level);
         }
         ClientEmoteController.getInstance().tick(mc);
+        ClientNextbotAudioController.getInstance().tick(mc);
         if (mc.player == null || mc.screen != null) {
             return;
         }
@@ -306,6 +321,8 @@ public final class GModClientInputEvents {
         GravityBeamTracker.clear();
         ClientWeaponAnimController.getInstance().clearAll();
         ClientEmoteController.getInstance().clearAll();
+        ClientNextbotAudioController.getInstance().clearAll();
+        GModNextbotRenderer.invalidateTextures();
     }
 
     private static @Nullable InteractionHand findHeldWeaponHand(Player player) {
@@ -392,6 +409,12 @@ public final class GModClientInputEvents {
                 }
                 return renderer.createProjectileRenderer(ctx);
             });
+            event.registerEntityRenderer(ModEntities.GMOD_NEXTBOT.get(), GModNextbotRenderer::new);
+        }
+
+        @SubscribeEvent
+        public static void onRegisterClientReloadListeners(RegisterClientReloadListenersEvent event) {
+            event.registerReloadListener((ResourceManagerReloadListener) rm -> GModNextbotRenderer.invalidateTextures());
         }
 
         @SubscribeEvent
@@ -433,8 +456,116 @@ public final class GModClientInputEvents {
         }
 
         @Override
+        public void openFigureEditorScreen(int entityId) {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc.player == null || mc.level == null) {
+                return;
+            }
+            if (mc.level.getEntity(entityId) instanceof GModFigureEntity) {
+                mc.setScreen(new FigureEditorScreen(entityId));
+            }
+        }
+
+        @Override
+        public void openNextbotConfigScreen(int entityId) {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc.player == null || mc.level == null) {
+                return;
+            }
+            if (mc.level.getEntity(entityId) instanceof GModNextbotEntity) {
+                mc.setScreen(new NextbotConfigScreen(entityId));
+            }
+        }
+
+        @Override
+        public void openNextbotBrowserScreen() {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc.player == null) {
+                return;
+            }
+            mc.setScreen(new NextbotBrowserScreen());
+        }
+
+        @Override
+        public String getSelectedNextbotId() {
+            return selectedNextbotId;
+        }
+
+        @Override
+        public void setSelectedNextbotId(String id) {
+            selectedNextbotId = id != null ? id.trim().toLowerCase(Locale.ROOT) : "";
+        }
+
+        @Override
         public void sendUpdateFigure(int entityId, ModelAppearanceConfig config, float yaw) {
             PacketDistributor.sendToServer(new ModNetworking.UpdateFigurePayload(entityId, config, yaw));
+        }
+
+        @Override
+        public void sendConfigureFigure(
+                int entityId,
+                ModelAppearanceConfig config,
+                float yaw,
+                boolean applyYaw,
+                String emoteId,
+                boolean emoteLoop,
+                float emoteSpeed,
+                boolean restartEmote,
+                boolean physicsActive,
+                byte ragdollAction
+        ) {
+            ModNetworking.sendConfigureFigure(
+                    entityId,
+                    config,
+                    yaw,
+                    applyYaw,
+                    emoteId,
+                    emoteLoop,
+                    emoteSpeed,
+                    restartEmote,
+                    physicsActive,
+                    ragdollAction
+            );
+        }
+
+        @Override
+        public void sendDuplicateFigure(
+                int sourceEntityId,
+                ModelAppearanceConfig config,
+                float yaw,
+                String emoteId,
+                boolean emoteLoop,
+                float emoteSpeed,
+                boolean physicsActive,
+                boolean ragdolled
+        ) {
+            ModNetworking.sendDuplicateFigure(
+                    sourceEntityId,
+                    config,
+                    yaw,
+                    emoteId,
+                    emoteLoop,
+                    emoteSpeed,
+                    physicsActive,
+                    ragdolled
+            );
+        }
+
+        @Override
+        public void sendSyncAllFiguresEmote(
+                int sourceEntityId,
+                String emoteId,
+                boolean emoteLoop,
+                float emoteSpeed,
+                boolean restartEmote
+        ) {
+            ModNetworking.sendSyncAllFiguresEmote(
+                    sourceEntityId,
+                    emoteId,
+                    emoteLoop,
+                    emoteSpeed,
+                    restartEmote
+            );
         }
 
         @Override

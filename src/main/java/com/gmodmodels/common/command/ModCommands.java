@@ -11,14 +11,21 @@ import com.gmodmodels.api.WeaponAnimSlot;
 import com.gmodmodels.api.WeaponCategory;
 import com.gmodmodels.common.emote.EmoteCatalog;
 import com.gmodmodels.common.entity.GModFigureEntity;
+import com.gmodmodels.common.entity.GModNextbotEntity;
 import com.gmodmodels.common.gravity.GravityGunManager;
 import com.gmodmodels.common.item.GModWeaponItem;
 import com.gmodmodels.common.network.ModNetworking;
+import com.gmodmodels.common.nextbot.NextbotCatalog;
+import com.gmodmodels.common.nextbot.NextbotDefinition;
+import com.gmodmodels.common.ragdoll.RagdollSettings;
 import com.gmodmodels.common.registry.ModAttachments;
 import com.gmodmodels.common.weapon.WeaponAnimationMap;
 import com.gmodmodels.common.weapon.WeaponClassifier;
 import com.gmodmodels.config.WeaponSettingsStore;
+import com.gmodmodels.source.gma.AddonAssetDetector;
 import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.arguments.BoolArgumentType;
+import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import com.mojang.brigadier.arguments.FloatArgumentType;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
@@ -28,16 +35,26 @@ import com.mojang.brigadier.suggestion.SuggestionProvider;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.SharedSuggestionProvider;
+import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
 
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.stream.Collectors;
 
 /**
  * Registers the {@code /gmodmodel} command suite for managing playermodels and figure entities.
@@ -79,6 +96,17 @@ public final class ModCommands {
         );
     };
 
+    private static final SuggestionProvider<CommandSourceStack> NEXTBOT_ID_SUGGESTIONS = (context, builder) -> {
+        List<NextbotDefinition> nextbots = NextbotCatalog.getInstance().listAll();
+        if (nextbots == null || nextbots.isEmpty()) {
+            return builder.buildFuture();
+        }
+        return SharedSuggestionProvider.suggest(
+                nextbots.stream().map(NextbotDefinition::id),
+                builder
+        );
+    };
+
     private static final SuggestionProvider<CommandSourceStack> WEAPON_SEQ_SUGGESTIONS = (context, builder) -> {
         ServerPlayer player = context.getSource().getPlayer();
         ISourceModelManager manager = SourceModelRegistry.get();
@@ -108,8 +136,34 @@ public final class ModCommands {
         register(event.getDispatcher());
     }
 
+    private static LiteralArgumentBuilder<CommandSourceStack> recoveryOption(String target) {
+        return Commands.literal(target)
+                .then(Commands.argument("enabled", BoolArgumentType.bool())
+                        .requires(source -> source.hasPermission(2) || (source.getEntity() instanceof ServerPlayer player
+                                && source.getServer().isSingleplayerOwner(player.getGameProfile())))
+                        .executes(ctx -> {
+                            RagdollSettings settings = RagdollSettings.get(ctx.getSource().getServer());
+                            boolean enabled = BoolArgumentType.getBool(ctx, "enabled");
+                            settings.set(target.equals("models") ? settings.mobs() : enabled,
+                                    target.equals("mobs") ? settings.models() : enabled);
+                            return showRecovery(ctx);
+                        }));
+    }
+
+    private static int showRecovery(CommandContext<CommandSourceStack> ctx) {
+        RagdollSettings settings = RagdollSettings.get(ctx.getSource().getServer());
+        ctx.getSource().sendSuccess(() -> Component.translatable("command.gmodmodels.ragdoll",
+                Boolean.toString(settings.mobs()), Boolean.toString(settings.models())), false);
+        return 1;
+    }
+
     public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
         dispatcher.register(Commands.literal("gmodmodel")
+                .then(Commands.literal("ragdoll")
+                        .executes(ModCommands::showRecovery)
+                        .then(recoveryOption("mobs"))
+                        .then(recoveryOption("models"))
+                        .then(recoveryOption("all")))
                 .then(Commands.literal("set")
                         .then(Commands.argument("modelId", StringArgumentType.greedyString())
                                 .suggests(MODEL_ID_SUGGESTIONS)
@@ -207,6 +261,19 @@ public final class ModCommands {
                         .then(Commands.argument("id", StringArgumentType.greedyString())
                                 .suggests(EMOTE_ID_SUGGESTIONS)
                                 .executes(ctx -> emotePlay(ctx, StringArgumentType.getString(ctx, "id")))))
+                .then(Commands.literal("nextbot")
+                        .then(Commands.literal("spawn")
+                                .executes(ctx -> nextbotSpawn(ctx, null))
+                                .then(Commands.argument("id", StringArgumentType.greedyString())
+                                        .suggests(NEXTBOT_ID_SUGGESTIONS)
+                                        .executes(ctx -> nextbotSpawn(ctx, StringArgumentType.getString(ctx, "id")))))
+                        .then(Commands.literal("list")
+                                .executes(ModCommands::nextbotList))
+                        .then(Commands.literal("clear")
+                                .executes(ModCommands::nextbotClear))
+                        .then(Commands.literal("detect")
+                                .then(Commands.argument("path", StringArgumentType.greedyString())
+                                        .executes(ctx -> nextbotDetect(ctx, StringArgumentType.getString(ctx, "path"))))))
         );
     }
 
@@ -513,15 +580,16 @@ public final class ModCommands {
                 WeaponClassifier.ClassificationResult detected =
                         WeaponClassifier.classify(SourceModelRegistry.get(), current.modelId());
                 updated = current.withAutoCategory(detected.category());
-                modeLabel = "auto (" + updated.category().serializedName() + ")";
+                modeLabel = Component.translatable("gui.gmodmodels.weapon.mode_auto_set",
+                        updated.category().serializedName()).getString();
             }
             case "melee" -> {
                 updated = current.withCategoryOverride(WeaponCategory.MELEE);
-                modeLabel = "melee";
+                modeLabel = Component.translatable("gui.gmodmodels.weapon.mode_melee_short").getString();
             }
             case "ranged" -> {
                 updated = current.withCategoryOverride(WeaponCategory.RANGED);
-                modeLabel = "ranged";
+                modeLabel = Component.translatable("gui.gmodmodels.weapon.mode_ranged_short").getString();
             }
             default -> {
                 ctx.getSource().sendFailure(Component.translatableWithFallback(
@@ -596,8 +664,12 @@ public final class ModCommands {
             return 1;
         }
 
-        String modeText = config.category().serializedName() + (config.manualCategory() ? " [manual]" : " [auto]");
-        String worldText = config.worldModelId().isBlank() ? "<same>" : config.worldModelId();
+        String modeText = config.category().serializedName() + " [" + Component.translatable(
+                config.manualCategory() ? "gui.gmodmodels.weapon.info.manual" : "gui.gmodmodels.weapon.info.auto"
+        ).getString() + "]";
+        String worldText = config.worldModelId().isBlank()
+                ? Component.translatable("gui.gmodmodels.weapon.info.same_model").getString()
+                : config.worldModelId();
         ISourceModelManager manager = SourceModelRegistry.get();
         WeaponAnimationMap animMap = manager != null ? manager.getWeaponAnimationMap(config.modelId()) : null;
         int seqCount = animMap != null ? animMap.sequenceCount() : 0;
@@ -666,17 +738,116 @@ public final class ModCommands {
         int limit = Math.min(total, 30);
         for (int i = 0; i < limit; i++) {
             EmoteDefinition def = all.get(i);
-            String category = (def.category() != null && !def.category().isBlank()) ? def.category() : "General";
-            String line = " - " + def.id() + " (" + def.displayName() + ") [" + category + "]";
+            String category = (def.category() != null && !def.category().isBlank())
+                    ? def.category()
+                    : Component.translatable("command.gmodmodels.emote.list_category_general").getString();
+            String line = Component.translatable("command.gmodmodels.emote.list_item",
+                    def.id(), def.displayName(), category).getString();
             ctx.getSource().sendSuccess(() -> Component.literal(line), false);
         }
         if (total > limit) {
             int remaining = total - limit;
-            ctx.getSource().sendSuccess(() -> Component.literal(
-                    " ... and " + remaining + " more (press K to open the Emote Wheel)"
+            ctx.getSource().sendSuccess(() -> Component.translatable(
+                    "command.gmodmodels.emote.list_more", remaining
             ), false);
         }
         return total;
+    }
+
+    private static int nextbotSpawn(CommandContext<CommandSourceStack> ctx, String id) throws CommandSyntaxException {
+        ServerPlayer player = ctx.getSource().getPlayerOrException();
+        HitResult hit = player.pick(6.0, 0.0f, false);
+        double spawnX;
+        double spawnY;
+        double spawnZ;
+        if (hit instanceof BlockHitResult blockHit && hit.getType() == HitResult.Type.BLOCK) {
+            Vec3 loc = blockHit.getLocation();
+            Direction face = blockHit.getDirection();
+            spawnX = loc.x + face.getStepX() * 0.55;
+            spawnY = face == Direction.DOWN ? loc.y - GModNextbotEntity.DEFAULT_BASE_HEIGHT_BLOCKS : loc.y;
+            spawnZ = loc.z + face.getStepZ() * 0.55;
+        } else {
+            Vec3 look = player.getLookAngle();
+            Vec3 horiz = new Vec3(look.x, 0.0, look.z);
+            if (horiz.lengthSqr() < 1.0e-4) {
+                horiz = Vec3.directionFromRotation(0.0f, player.getYRot());
+            } else {
+                horiz = horiz.normalize();
+            }
+            Vec3 ahead = player.position().add(horiz.scale(2.5));
+            spawnX = ahead.x;
+            spawnY = player.getY();
+            spawnZ = ahead.z;
+        }
+        GModNextbotEntity spawned = ModNetworking.spawnNextbotAt(player.serverLevel(), player, id, spawnX, spawnY, spawnZ);
+        if (spawned == null) {
+            return 0;
+        }
+        String label = spawned.getNextbotId();
+        ctx.getSource().sendSuccess(() -> Component.translatable("message.gmodmodels.nextbot.spawned", label), false);
+        return 1;
+    }
+
+    private static int nextbotList(CommandContext<CommandSourceStack> ctx) {
+        List<NextbotDefinition> all = NextbotCatalog.getInstance().listAll();
+        if (all == null || all.isEmpty()) {
+            ctx.getSource().sendSuccess(() -> Component.translatable("command.gmodmodels.nextbot.list_empty"), false);
+            return 0;
+        }
+        ctx.getSource().sendSuccess(() -> Component.translatable("command.gmodmodels.nextbot.list_header", all.size()), false);
+        for (NextbotDefinition def : all) {
+            String audioTag = def.hasChaseSound()
+                    ? Component.translatable("screen.gmodmodels.nextbot_browser.badge_has_sound").getString()
+                    : Component.translatable("screen.gmodmodels.nextbot_browser.badge_no_sound").getString();
+            String line = " - " + def.id() + " (" + def.displayName() + ") [" + audioTag + "]";
+            ctx.getSource().sendSuccess(() -> Component.literal(line), false);
+        }
+        return all.size();
+    }
+
+    private static int nextbotClear(CommandContext<CommandSourceStack> ctx) {
+        ServerLevel level = ctx.getSource().getLevel();
+        List<GModNextbotEntity> toRemove = new ArrayList<>();
+        for (Entity entity : level.getAllEntities()) {
+            if (entity instanceof GModNextbotEntity nextbot && !nextbot.isRemoved()) {
+                toRemove.add(nextbot);
+            }
+        }
+        for (GModNextbotEntity nextbot : toRemove) {
+            nextbot.despawnWithEffect();
+        }
+        int count = toRemove.size();
+        ctx.getSource().sendSuccess(() -> Component.translatable("command.gmodmodels.nextbot.cleared", count), false);
+        return count;
+    }
+
+    private static int nextbotDetect(CommandContext<CommandSourceStack> ctx, String rawPath) {
+        String cleaned = rawPath != null ? rawPath.trim() : "";
+        if ((cleaned.startsWith("\"") && cleaned.endsWith("\"") && cleaned.length() >= 2)
+                || (cleaned.startsWith("'") && cleaned.endsWith("'") && cleaned.length() >= 2)) {
+            cleaned = cleaned.substring(1, cleaned.length() - 1).trim();
+        }
+        if (cleaned.isEmpty()) {
+            ctx.getSource().sendFailure(Component.translatable("command.gmodmodels.nextbot.detect_invalid", rawPath));
+            return 0;
+        }
+        Path path;
+        try {
+            path = Path.of(cleaned);
+        } catch (InvalidPathException ex) {
+            ctx.getSource().sendFailure(Component.translatable("command.gmodmodels.nextbot.detect_invalid", cleaned));
+            return 0;
+        }
+        AddonAssetDetector.DetectionResult result = AddonAssetDetector.detectPath(path);
+        String confidencePct = String.format(Locale.ROOT, "%.0f%%", result.confidence() * 100.0f);
+        String kinds = result.detectedKinds().stream().map(Enum::name).collect(Collectors.joining(", "));
+        String ids = result.nextbotIds().isEmpty() ? "-" : String.join(", ", result.nextbotIds());
+        String summary = result.primaryKind().name() + " (" + confidencePct + ") [" + kinds + "] IDs: " + ids;
+        ctx.getSource().sendSuccess(() -> Component.translatable("message.gmodmodels.nextbot.detected", summary), false);
+        for (String reason : result.reasons()) {
+            ctx.getSource().sendSuccess(() -> Component.literal(" - " + reason), false);
+        }
+        return 1;
     }
 
     private static InteractionHand findHeldWeaponHand(ServerPlayer player) {

@@ -42,6 +42,8 @@ public final class ModDataGenerators {
         protected void registerModels() {
             basicItem(ModItems.GMOD_TOOLGUN.get());
             basicItem(ModItems.GMOD_GRAVITY_GUN.get());
+            basicItem(ModItems.GMOD_MODEL_EDITOR.get());
+            basicItem(ModItems.GMOD_NEXTBOT_SPAWNER.get());
             getBuilder(ModItems.GMOD_WEAPON.getId().getPath())
                     .parent(new ModelFile.UncheckedModelFile("minecraft:builtin/entity"))
                     .guiLight(BlockModel.GuiLight.FRONT)
@@ -71,6 +73,7 @@ public final class ModDataGenerators {
             add("item.gmodmodels.gmod_toolgun", "GMod Toolgun");
             add("item.gmodmodels.gmod_gravity_gun", "GMod Gravity Gun");
             add("item.gmodmodels.gmod_weapon", "GMod Weapon");
+            add("item.gmodmodels.gmod_model_editor", "Model Configurator");
             add("entity.gmodmodels.gmod_figure", "GMod Figure");
 
             add("key.categories.gmodmodels", "GMod Models");
@@ -97,17 +100,21 @@ public final class ModDataGenerators {
             add("tooltip.gmodmodels.weapon.mode.melee", "Mode: Melee (Sword)");
             add("tooltip.gmodmodels.weapon.melee_stats", "Damage: %s | Attack Speed: %s");
             add("tooltip.gmodmodels.weapon.melee_controls", "Hold Right-click: Block (70%%) | N: Lunge");
-            add("tooltip.gmodmodels.weapon.mode.ranged", "Mode: Ranged (Rapid Arrows)");
+            add("tooltip.gmodmodels.weapon.mode.ranged", "Mode: Ranged (%s)");
             add("tooltip.gmodmodels.weapon.ranged_stats", "Damage: %s | Fire Rate: %s/s");
             add("tooltip.gmodmodels.weapon.ranged_controls", "Hold Right-click: Continuous rapid-fire arrows");
             add("tooltip.gmodmodels.weapon.model", "Model: %s");
             add("tooltip.gmodmodels.weapon.hint", "Press G to customize | B: Cycle animations");
+            add("tooltip.gmodmodels.model_editor.desc", "Right-click a spawned model to customize style, outfits & emotes");
+            add("tooltip.gmodmodels.model_editor.hint", "Simple mode + Advanced controls — live in-world preview");
+            add("message.gmodmodels.editor.no_target", "Aim at a spawned GMod model and right-click to edit it");
 
             add("command.gmodmodels.set", "Set playermodel to %s");
             add("command.gmodmodels.clear", "Reset playermodel to vanilla");
             add("command.gmodmodels.no_manager", "Source model manager is not available");
             add("command.gmodmodels.reload", "Reloaded %s Source model(s)");
             add("command.gmodmodels.spawn", "Spawned GMod figure: %s");
+            add("command.gmodmodels.ragdoll", "Automatic ragdoll recovery (mobs = %s, models = %s)");
             add("command.gmodmodels.list_empty", "No Source models found");
             add("command.gmodmodels.list_header", "Available Source models (%s):");
             add("command.gmodmodels.bodygroup", "Set bodygroup '%s' to %s");
@@ -164,7 +171,7 @@ public final class ModDataGenerators {
             add("gui.gmodmodels.workshop.imported_banner", "Imported %s .gma (%s skipped)");
             add("gui.gmodmodels.workshop.reloaded_from_folder", "Reloaded from gmod_models");
             add("gui.gmodmodels.no_models", "No models found");
-            add("gui.gmodmodels.preview_hint", "Drag to rotate | Scroll to zoom");
+            add("gui.gmodmodels.preview_hint", "LMB rotate | RMB pan XYZ | Wheel zoom | Shift+Wheel depth");
             add("gui.gmodmodels.tab.bodygroups", "Bodygroups");
             add("gui.gmodmodels.tab.skins", "Skins");
             add("gui.gmodmodels.tab.color", "Color");
@@ -270,6 +277,78 @@ public final class ModDataGenerators {
             add("gui.gmodmodels.folders.added", "Added to '%s'");
             add("gui.gmodmodels.folders.removed", "Removed from '%s'");
 
+            add("screen.gmodmodels.figure_editor.title", "Model Inspector");
+            add("screen.gmodmodels.figure_editor.tab.style", "Style");
+            add("screen.gmodmodels.figure_editor.tab.emote", "Emote");
+            add("screen.gmodmodels.figure_editor.tab.advanced", "⚙ Advanced");
+            add("screen.gmodmodels.figure_editor.undo", "↺ Undo");
+            add("screen.gmodmodels.figure_editor.duplicate", "⧉ Duplicate");
+            add("screen.gmodmodels.figure_editor.duplicated", "✓ Cloned");
+            add("screen.gmodmodels.figure_editor.done", "✓ Done");
+            add("screen.gmodmodels.figure_editor.state.on", "ON");
+            add("screen.gmodmodels.figure_editor.state.off", "OFF");
+            add("screen.gmodmodels.figure_editor.status.skins", "%s skins");
+            add("screen.gmodmodels.figure_editor.section.color", "Color");
+            add("screen.gmodmodels.figure_editor.section.outfit", "Outfit & Skin");
+            add("screen.gmodmodels.figure_editor.section.scale", "Size");
+            add("screen.gmodmodels.figure_editor.skin.label", "Skin Variant");
+            add("screen.gmodmodels.figure_editor.skin.value", "Variant %s / %s");
+            add("screen.gmodmodels.figure_editor.skin.single", "Single skin variant");
+            add("screen.gmodmodels.figure_editor.outfit.none", "This model has no alternate skins or outfits.");
+            add("screen.gmodmodels.figure_editor.bodygroups.none", "No alternate bodygroups on this model.");
+            add("screen.gmodmodels.figure_editor.submodel.none", "None");
+            add("screen.gmodmodels.figure_editor.submodel.default", "Default");
+            add("screen.gmodmodels.figure_editor.scale", "Scale");
+            add("screen.gmodmodels.figure_editor.emote.active", "Active Emote");
+            add("screen.gmodmodels.figure_editor.emote.none", "None (Idle)");
+            add("screen.gmodmodels.figure_editor.emote.play", "▶ Play");
+            add("screen.gmodmodels.figure_editor.emote.stop", "■ Stop");
+            add("screen.gmodmodels.figure_editor.emote.loop_on", "↻ Loop: ON");
+            add("screen.gmodmodels.figure_editor.emote.loop_off", "1× Play Once");
+            add("screen.gmodmodels.figure_editor.emote.sync_all", "Sync all models together");
+            add("screen.gmodmodels.figure_editor.emote.search_hint", "Search emotes...");
+            add("screen.gmodmodels.figure_editor.emote.cat_all", "All");
+            add("screen.gmodmodels.figure_editor.emote.empty_search", "No emotes match your search.");
+            add("screen.gmodmodels.figure_editor.emote.empty_catalog", "No emotes available.");
+            add("screen.gmodmodels.figure_editor.section.position", "Position & Behavior");
+            add("screen.gmodmodels.figure_editor.world_yaw", "World Yaw");
+            add("screen.gmodmodels.figure_editor.face_me", "Face Me");
+            add("screen.gmodmodels.figure_editor.model_yaw_offset", "Model Offset");
+            add("screen.gmodmodels.figure_editor.look_at_player", "Look at Player");
+            add("screen.gmodmodels.figure_editor.freeze", "Freeze");
+            add("screen.gmodmodels.figure_editor.physics", "Physics");
+            add("screen.gmodmodels.figure_editor.section.rgb", "Exact RGB Color");
+            add("screen.gmodmodels.figure_editor.color.red", "Red");
+            add("screen.gmodmodels.figure_editor.color.green", "Green");
+            add("screen.gmodmodels.figure_editor.color.blue", "Blue");
+            add("screen.gmodmodels.figure_editor.section.animation", "Animation & Emote");
+            add("screen.gmodmodels.figure_editor.emote_speed", "Emote Speed");
+            add("screen.gmodmodels.figure_editor.pose_mode", "Pose Mode");
+            add("screen.gmodmodels.figure_editor.sequence", "MDL Sequence");
+            add("screen.gmodmodels.figure_editor.sequence.none", "No MDL sequences available.");
+            add("screen.gmodmodels.figure_editor.section.flexes", "Facial Expressions");
+            add("screen.gmodmodels.figure_editor.flexes.reset", "Reset Flexes");
+            add("screen.gmodmodels.figure_editor.flexes.none", "This model has no facial flexes.");
+            add("screen.gmodmodels.figure_editor.section.actions", "Actions");
+            add("screen.gmodmodels.figure_editor.action.ragdoll", "Ragdoll");
+            add("screen.gmodmodels.figure_editor.action.stand_up", "Stand Up");
+            add("screen.gmodmodels.figure_editor.action.ragdoll_unsupported", "Ragdoll N/A");
+            add("screen.gmodmodels.figure_editor.action.reset", "Reset");
+            add("screen.gmodmodels.figure_editor.action.delete", "Delete");
+            add("screen.gmodmodels.figure_editor.action.delete_confirm", "Confirm Delete?");
+            add("screen.gmodmodels.figure_editor.color_preset.amber", "Studio Gold");
+            add("screen.gmodmodels.figure_editor.color_preset.sky", "Sky Blue");
+            add("screen.gmodmodels.figure_editor.color_preset.teal", "Teal");
+            add("screen.gmodmodels.figure_editor.color_preset.emerald", "Emerald");
+            add("screen.gmodmodels.figure_editor.color_preset.crimson", "Crimson");
+            add("screen.gmodmodels.figure_editor.color_preset.coral", "HEV Orange");
+            add("screen.gmodmodels.figure_editor.color_preset.violet", "Violet");
+            add("screen.gmodmodels.figure_editor.color_preset.rose", "Rose");
+            add("screen.gmodmodels.figure_editor.color_preset.cream", "Snow White");
+            add("screen.gmodmodels.figure_editor.color_preset.silver", "Steel");
+            add("screen.gmodmodels.figure_editor.color_preset.slate", "Charcoal");
+            add("screen.gmodmodels.figure_editor.color_preset.obsidian", "Obsidian");
+
             add("gmodmodels.configuration.title", "GMod Models Configuration");
             add("gmodmodels.configuration.rendering", "Rendering");
             add("gmodmodels.configuration.animation", "Animation");
@@ -296,6 +375,7 @@ public final class ModDataGenerators {
             add("gmodmodels.configuration.customGarrysModPath", "Custom Garry's Mod Path");
             add("gmodmodels.configuration.workshopSetupCompleted", "Workshop Setup Completed");
             add("gmodmodels.configuration.workshopContentPath", "Workshop Content Path");
+            addLanguageAndUiKeysEnglish();
         }
 
         private void addSpanish() {
@@ -303,6 +383,7 @@ public final class ModDataGenerators {
             add("item.gmodmodels.gmod_toolgun", "Toolgun de GMod");
             add("item.gmodmodels.gmod_gravity_gun", "Arma de Gravedad GMod");
             add("item.gmodmodels.gmod_weapon", "Arma de GMod");
+            add("item.gmodmodels.gmod_model_editor", "Configurador de Modelos");
             add("entity.gmodmodels.gmod_figure", "Figura de GMod");
 
             add("key.categories.gmodmodels", "GMod Models");
@@ -329,17 +410,21 @@ public final class ModDataGenerators {
             add("tooltip.gmodmodels.weapon.mode.melee", "Modo: Cuerpo a cuerpo (Espada)");
             add("tooltip.gmodmodels.weapon.melee_stats", "Daño: %s | Velocidad: %s");
             add("tooltip.gmodmodels.weapon.melee_controls", "Mantener Clic der.: Bloquear (70%%) | N: Estocada");
-            add("tooltip.gmodmodels.weapon.mode.ranged", "Modo: A distancia (Flechas rápidas)");
+            add("tooltip.gmodmodels.weapon.mode.ranged", "Modo: A distancia (%s)");
             add("tooltip.gmodmodels.weapon.ranged_stats", "Daño: %s | Cadencia: %s/s");
             add("tooltip.gmodmodels.weapon.ranged_controls", "Mantener Clic der.: Disparo rápido continuo de flechas");
             add("tooltip.gmodmodels.weapon.model", "Modelo: %s");
             add("tooltip.gmodmodels.weapon.hint", "Pulsa G para personalizar | B: Cambiar animaciones");
+            add("tooltip.gmodmodels.model_editor.desc", "Clic derecho en un modelo spawneado para editar estilo, atuendo y emotes");
+            add("tooltip.gmodmodels.model_editor.hint", "Modo sencillo + opciones avanzadas en tiempo real");
+            add("message.gmodmodels.editor.no_target", "Apunta a un modelo GMod spawneado y haz clic derecho para editarlo");
 
             add("command.gmodmodels.set", "Playermodel establecido a %s");
             add("command.gmodmodels.clear", "Playermodel restablecido a vanilla");
             add("command.gmodmodels.no_manager", "El gestor de modelos Source no está disponible");
             add("command.gmodmodels.reload", "Se recargaron %s modelo(s) Source");
             add("command.gmodmodels.spawn", "Figura de GMod generada: %s");
+            add("command.gmodmodels.ragdoll", "Recuperación automática de ragdolls (mobs = %s, modelos = %s)");
             add("command.gmodmodels.list_empty", "No se encontraron modelos Source");
             add("command.gmodmodels.list_header", "Modelos Source disponibles (%s):");
             add("command.gmodmodels.bodygroup", "Bodygroup '%s' establecido a %s");
@@ -396,7 +481,7 @@ public final class ModDataGenerators {
             add("gui.gmodmodels.workshop.imported_banner", "Importados %s .gma (%s ya existentes)");
             add("gui.gmodmodels.workshop.reloaded_from_folder", "Recargado desde gmod_models");
             add("gui.gmodmodels.no_models", "No se encontraron modelos");
-            add("gui.gmodmodels.preview_hint", "Arrastra para rotar | Rueda para zoom");
+            add("gui.gmodmodels.preview_hint", "Clic izq. rotar | Clic der. mover XYZ | Rueda zoom | Shift+Rueda profundidad");
             add("gui.gmodmodels.tab.bodygroups", "Bodygroups");
             add("gui.gmodmodels.tab.skins", "Skins");
             add("gui.gmodmodels.tab.color", "Color");
@@ -502,6 +587,78 @@ public final class ModDataGenerators {
             add("gui.gmodmodels.folders.added", "Añadido a '%s'");
             add("gui.gmodmodels.folders.removed", "Quitado de '%s'");
 
+            add("screen.gmodmodels.figure_editor.title", "Editor de Modelo");
+            add("screen.gmodmodels.figure_editor.tab.style", "Aspecto");
+            add("screen.gmodmodels.figure_editor.tab.emote", "Emote");
+            add("screen.gmodmodels.figure_editor.tab.advanced", "⚙ Avanzado");
+            add("screen.gmodmodels.figure_editor.undo", "↺ Deshacer");
+            add("screen.gmodmodels.figure_editor.duplicate", "⧉ Duplicar");
+            add("screen.gmodmodels.figure_editor.duplicated", "✓ Copiado");
+            add("screen.gmodmodels.figure_editor.done", "✓ Listo");
+            add("screen.gmodmodels.figure_editor.state.on", "SÍ");
+            add("screen.gmodmodels.figure_editor.state.off", "NO");
+            add("screen.gmodmodels.figure_editor.status.skins", "%s variantes");
+            add("screen.gmodmodels.figure_editor.section.color", "Color");
+            add("screen.gmodmodels.figure_editor.section.outfit", "Atuendo y Piel");
+            add("screen.gmodmodels.figure_editor.section.scale", "Tamaño");
+            add("screen.gmodmodels.figure_editor.skin.label", "Variante de Piel");
+            add("screen.gmodmodels.figure_editor.skin.value", "Variante %s / %s");
+            add("screen.gmodmodels.figure_editor.skin.single", "Variante única");
+            add("screen.gmodmodels.figure_editor.outfit.none", "Este modelo no tiene variantes ni atuendos.");
+            add("screen.gmodmodels.figure_editor.bodygroups.none", "Sin piezas de atuendo alternas.");
+            add("screen.gmodmodels.figure_editor.submodel.none", "Ninguno");
+            add("screen.gmodmodels.figure_editor.submodel.default", "Por defecto");
+            add("screen.gmodmodels.figure_editor.scale", "Escala");
+            add("screen.gmodmodels.figure_editor.emote.active", "Emote activo");
+            add("screen.gmodmodels.figure_editor.emote.none", "Ninguno (Idle)");
+            add("screen.gmodmodels.figure_editor.emote.play", "▶ Reproducir");
+            add("screen.gmodmodels.figure_editor.emote.stop", "■ Detener");
+            add("screen.gmodmodels.figure_editor.emote.loop_on", "↻ Bucle: SÍ");
+            add("screen.gmodmodels.figure_editor.emote.loop_off", "1× Una vez");
+            add("screen.gmodmodels.figure_editor.emote.sync_all", "Todos los modelos a la par");
+            add("screen.gmodmodels.figure_editor.emote.search_hint", "Buscar emotes...");
+            add("screen.gmodmodels.figure_editor.emote.cat_all", "Todos");
+            add("screen.gmodmodels.figure_editor.emote.empty_search", "Ningún emote coincide con la búsqueda.");
+            add("screen.gmodmodels.figure_editor.emote.empty_catalog", "No hay emotes disponibles.");
+            add("screen.gmodmodels.figure_editor.section.position", "Posición y Comportamiento");
+            add("screen.gmodmodels.figure_editor.world_yaw", "Rotación");
+            add("screen.gmodmodels.figure_editor.face_me", "Mirarme");
+            add("screen.gmodmodels.figure_editor.model_yaw_offset", "Desfase");
+            add("screen.gmodmodels.figure_editor.look_at_player", "Mirar al jugador");
+            add("screen.gmodmodels.figure_editor.freeze", "Congelar");
+            add("screen.gmodmodels.figure_editor.physics", "Física");
+            add("screen.gmodmodels.figure_editor.section.rgb", "Color RGB exacto");
+            add("screen.gmodmodels.figure_editor.color.red", "Rojo");
+            add("screen.gmodmodels.figure_editor.color.green", "Verde");
+            add("screen.gmodmodels.figure_editor.color.blue", "Azul");
+            add("screen.gmodmodels.figure_editor.section.animation", "Animación y Emote");
+            add("screen.gmodmodels.figure_editor.emote_speed", "Velocidad");
+            add("screen.gmodmodels.figure_editor.pose_mode", "Modo de Pose");
+            add("screen.gmodmodels.figure_editor.sequence", "Secuencia MDL");
+            add("screen.gmodmodels.figure_editor.sequence.none", "Sin secuencias MDL disponibles.");
+            add("screen.gmodmodels.figure_editor.section.flexes", "Expresiones faciales");
+            add("screen.gmodmodels.figure_editor.flexes.reset", "Reiniciar");
+            add("screen.gmodmodels.figure_editor.flexes.none", "Este modelo no tiene expresiones faciales.");
+            add("screen.gmodmodels.figure_editor.section.actions", "Acciones");
+            add("screen.gmodmodels.figure_editor.action.ragdoll", "Ragdoll");
+            add("screen.gmodmodels.figure_editor.action.stand_up", "Levantar");
+            add("screen.gmodmodels.figure_editor.action.ragdoll_unsupported", "Sin Ragdoll");
+            add("screen.gmodmodels.figure_editor.action.reset", "Restablecer");
+            add("screen.gmodmodels.figure_editor.action.delete", "Eliminar");
+            add("screen.gmodmodels.figure_editor.action.delete_confirm", "¿Confirmar?");
+            add("screen.gmodmodels.figure_editor.color_preset.amber", "Oro Estudio");
+            add("screen.gmodmodels.figure_editor.color_preset.sky", "Azul Cielo");
+            add("screen.gmodmodels.figure_editor.color_preset.teal", "Turquesa");
+            add("screen.gmodmodels.figure_editor.color_preset.emerald", "Esmeralda");
+            add("screen.gmodmodels.figure_editor.color_preset.crimson", "Carmesí");
+            add("screen.gmodmodels.figure_editor.color_preset.coral", "Naranja HEV");
+            add("screen.gmodmodels.figure_editor.color_preset.violet", "Violeta");
+            add("screen.gmodmodels.figure_editor.color_preset.rose", "Rosa");
+            add("screen.gmodmodels.figure_editor.color_preset.cream", "Blanco Nieve");
+            add("screen.gmodmodels.figure_editor.color_preset.silver", "Acero");
+            add("screen.gmodmodels.figure_editor.color_preset.slate", "Carbón");
+            add("screen.gmodmodels.figure_editor.color_preset.obsidian", "Obsidiana");
+
             add("gmodmodels.configuration.title", "Configuración de GMod Models");
             add("gmodmodels.configuration.rendering", "Renderizado");
             add("gmodmodels.configuration.animation", "Animación");
@@ -528,6 +685,329 @@ public final class ModDataGenerators {
             add("gmodmodels.configuration.customGarrysModPath", "Ruta de Garry's Mod");
             add("gmodmodels.configuration.workshopSetupCompleted", "Asistente de Workshop completado");
             add("gmodmodels.configuration.workshopContentPath", "Ruta de Workshop de GMod");
+            addLanguageAndUiKeysSpanish();
+        }
+
+        private void addLanguageAndUiKeysEnglish() {
+            add("gmodmodels.configuration.language", "Mod Language");
+            add("gmodmodels.configuration.language.tooltip", "Choose the language used by GMod Models menus and messages. Defaults to English.");
+            add("gmodmodels.configuration.language.en_us", "English");
+            add("gmodmodels.configuration.language.es_es", "Español");
+
+            add("gui.gmodmodels.settings", "Settings");
+            add("gui.gmodmodels.settings.title", "GMod Models Settings");
+            add("gui.gmodmodels.settings.language", "Mod Language");
+            add("gui.gmodmodels.settings.language.hint", "Applies only to GMod Models UI. Follows Minecraft's language by default (English or Spanish) and can be overridden here.");
+            add("gui.gmodmodels.settings.language.en_us", "English (Default)");
+            add("gui.gmodmodels.settings.language.es_es", "Español (Spanish)");
+            add("gui.gmodmodels.settings.language.current", "Current: %s");
+            add("gui.gmodmodels.settings.language.changed", "Language changed to %s");
+            add("gui.gmodmodels.settings.back", "Back");
+
+            add("gui.gmodmodels.status.undo_last", "Undid last figure");
+            add("gui.gmodmodels.status.despawn_all", "Despawned all figures");
+            add("gui.gmodmodels.status.applied_playermodel", "Applied to Playermodel!");
+            add("gui.gmodmodels.status.reloaded_models", "Reloaded %s model(s)");
+            add("gui.gmodmodels.status.open_folder_failed", "Could not open gmod_models folder");
+            add("gui.gmodmodels.status.missing_gma", "%s (missing GMA)");
+            add("gui.gmodmodels.status.missing_model", "%s (missing model)");
+
+            add("gui.gmodmodels.skins.prev", "< Prev Skin");
+            add("gui.gmodmodels.skins.next", "Next Skin >");
+            add("gui.gmodmodels.skins.label", "Skin %s");
+            add("gui.gmodmodels.skins.label_selected", "* Skin %s");
+            add("gui.gmodmodels.bodygroup.entry", "%s: %s (%s/%s)");
+            add("gui.gmodmodels.color.red", "Red");
+            add("gui.gmodmodels.color.green", "Green");
+            add("gui.gmodmodels.color.blue", "Blue");
+            add("gui.gmodmodels.pose_scale.scale", "Scale");
+            add("gui.gmodmodels.look", "Look");
+            add("gui.gmodmodels.frozen", "Frozen");
+            add("gui.gmodmodels.sequence.label", "Seq: %s");
+            add("gui.gmodmodels.sequence.label_selected", "* Seq: %s");
+            add("gui.gmodmodels.entity.tag", "Entity #%s");
+            add("gui.gmodmodels.preview.unavailable", "Preview renderer unavailable");
+            add("gui.gmodmodels.preview.vanilla", "Vanilla (No Source Model)");
+            add("gui.gmodmodels.bodygroups.none", "No configurable bodygroups");
+            add("gui.gmodmodels.flexes.none", "No facial flexes on this model");
+            add("gui.gmodmodels.weapon.slot_label", "%s [%s]");
+            add("gui.gmodmodels.weapon.slot_label_selected", "* %s [%s]");
+            add("gui.gmodmodels.configuration.unit_ms", "%s ms");
+            add("gui.gmodmodels.pose_mode.auto", "Auto");
+            add("gui.gmodmodels.pose_mode.idle", "Idle");
+            add("gui.gmodmodels.pose_mode.wave", "Wave");
+            add("gui.gmodmodels.pose_mode.sit", "Sit");
+            add("gui.gmodmodels.pose_mode.t_pose", "T-Pose");
+            add("gui.gmodmodels.pose_mode.a_pose", "A-Pose");
+            add("gui.gmodmodels.pose_mode.sequence", "Sequence");
+            add("gui.gmodmodels.weapon.mode_auto_set", "auto (%s)");
+            add("gui.gmodmodels.weapon.mode_melee_short", "melee");
+            add("gui.gmodmodels.weapon.mode_ranged_short", "ranged");
+            add("gui.gmodmodels.weapon.info.manual", "manual");
+            add("gui.gmodmodels.weapon.info.auto", "auto");
+            add("gui.gmodmodels.weapon.info.same_model", "<same>");
+
+            add("gui.gmodmodels.origin.builtin", "Built-in");
+            add("gui.gmodmodels.origin.other", "Other");
+            add("gui.gmodmodels.emote.category.fortnite", "Fortnite");
+            add("gui.gmodmodels.emote.category.mmd", "MMD");
+            add("gui.gmodmodels.emote.category.pubg", "PUBG");
+            add("gui.gmodmodels.emote.category.mixamo", "Mixamo");
+            add("gui.gmodmodels.emote.category.gmod", "GMod");
+            add("gui.gmodmodels.emote.category.tf2", "TF2");
+            add("gui.gmodmodels.emote.category.label", "EMOTES");
+
+            add("gui.gmodmodels.emote.import.gma_missing", "Workshop folder or GMA file does not exist");
+            add("gui.gmodmodels.emote.import.not_archive", "Selected file is not a .gma or .bin archive");
+            add("gui.gmodmodels.emote.import.invalid_bin", "Selected .bin file does not contain a valid GMAD archive");
+            add("gui.gmodmodels.emote.import.folder_missing", "Workshop folder does not exist");
+            add("gui.gmodmodels.emote.import.target_null", "Target gmod_models directory is null");
+            add("gui.gmodmodels.emote.import.target_create_failed", "Failed to create gmod_models directory: %s");
+
+            add("tooltip.gmodmodels.weapon.projectile.bullet", "Bullet");
+            add("tooltip.gmodmodels.weapon.projectile.heavy_bullet", "Heavy Round");
+            add("tooltip.gmodmodels.weapon.projectile.shotgun_pellet", "Buckshot");
+            add("tooltip.gmodmodels.weapon.projectile.rocket", "Rocket");
+            add("tooltip.gmodmodels.weapon.projectile.grenade", "Grenade");
+            add("tooltip.gmodmodels.weapon.projectile.bolt", "Bolt");
+            add("tooltip.gmodmodels.weapon.projectile.energy", "Energy Bolt");
+
+            add("command.gmodmodels.emote.list_item", " - %s (%s) [%s]");
+            add("command.gmodmodels.emote.list_more", " ... and %s more (press K to open the Emote Wheel)");
+            add("command.gmodmodels.emote.list_category_general", "General");
+
+            add("screen.gmodmodels.figure_editor.model.default", "Source Model");
+            add("screen.gmodmodels.figure_editor.skin.selector.left", "◀");
+            add("screen.gmodmodels.figure_editor.skin.selector.right", "▶");
+            add("screen.gmodmodels.figure_editor.emote.right_tag.active", "▶");
+            addNextbotKeysEnglish();
+        }
+
+        private void addLanguageAndUiKeysSpanish() {
+            add("gmodmodels.configuration.language", "Idioma del mod");
+            add("gmodmodels.configuration.language.tooltip", "Elige el idioma de los menús y mensajes de GMod Models. Por defecto, inglés.");
+            add("gmodmodels.configuration.language.en_us", "English");
+            add("gmodmodels.configuration.language.es_es", "Español");
+
+            add("gui.gmodmodels.settings", "Configuración");
+            add("gui.gmodmodels.settings.title", "Configuración de GMod Models");
+            add("gui.gmodmodels.settings.language", "Idioma del mod");
+            add("gui.gmodmodels.settings.language.hint", "Solo se aplica a la interfaz de GMod Models. Sigue el idioma de Minecraft por defecto (inglés o español) y puede sobrescribirse aquí.");
+            add("gui.gmodmodels.settings.language.en_us", "English (Inglés, por defecto)");
+            add("gui.gmodmodels.settings.language.es_es", "Español");
+            add("gui.gmodmodels.settings.language.current", "Actual: %s");
+            add("gui.gmodmodels.settings.language.changed", "Idioma cambiado a %s");
+            add("gui.gmodmodels.settings.back", "Volver");
+
+            add("gui.gmodmodels.status.undo_last", "Se deshizo la última figura");
+            add("gui.gmodmodels.status.despawn_all", "Se eliminaron todas las figuras");
+            add("gui.gmodmodels.status.applied_playermodel", "¡Aplicado al Playermodel!");
+            add("gui.gmodmodels.status.reloaded_models", "Se recargaron %s modelo(s)");
+            add("gui.gmodmodels.status.open_folder_failed", "No se pudo abrir la carpeta gmod_models");
+            add("gui.gmodmodels.status.missing_gma", "%s (falta GMA)");
+            add("gui.gmodmodels.status.missing_model", "%s (falta modelo)");
+
+            add("gui.gmodmodels.skins.prev", "< Piel anterior");
+            add("gui.gmodmodels.skins.next", "Siguiente piel >");
+            add("gui.gmodmodels.skins.label", "Piel %s");
+            add("gui.gmodmodels.skins.label_selected", "* Piel %s");
+            add("gui.gmodmodels.bodygroup.entry", "%s: %s (%s/%s)");
+            add("gui.gmodmodels.color.red", "Rojo");
+            add("gui.gmodmodels.color.green", "Verde");
+            add("gui.gmodmodels.color.blue", "Azul");
+            add("gui.gmodmodels.pose_scale.scale", "Escala");
+            add("gui.gmodmodels.look", "Mirar");
+            add("gui.gmodmodels.frozen", "Congelado");
+            add("gui.gmodmodels.sequence.label", "Sec: %s");
+            add("gui.gmodmodels.sequence.label_selected", "* Sec: %s");
+            add("gui.gmodmodels.entity.tag", "Entidad #%s");
+            add("gui.gmodmodels.preview.unavailable", "Renderizador de vista previa no disponible");
+            add("gui.gmodmodels.preview.vanilla", "Vanilla (Sin modelo Source)");
+            add("gui.gmodmodels.bodygroups.none", "Sin bodygroups configurables");
+            add("gui.gmodmodels.flexes.none", "Este modelo no tiene flexes faciales");
+            add("gui.gmodmodels.weapon.slot_label", "%s [%s]");
+            add("gui.gmodmodels.weapon.slot_label_selected", "* %s [%s]");
+            add("gui.gmodmodels.configuration.unit_ms", "%s ms");
+            add("gui.gmodmodels.pose_mode.auto", "Auto");
+            add("gui.gmodmodels.pose_mode.idle", "Reposo");
+            add("gui.gmodmodels.pose_mode.wave", "Saludar");
+            add("gui.gmodmodels.pose_mode.sit", "Sentarse");
+            add("gui.gmodmodels.pose_mode.t_pose", "Pose T");
+            add("gui.gmodmodels.pose_mode.a_pose", "Pose A");
+            add("gui.gmodmodels.pose_mode.sequence", "Secuencia");
+            add("gui.gmodmodels.weapon.mode_auto_set", "auto (%s)");
+            add("gui.gmodmodels.weapon.mode_melee_short", "cuerpo a cuerpo");
+            add("gui.gmodmodels.weapon.mode_ranged_short", "a distancia");
+            add("gui.gmodmodels.weapon.info.manual", "manual");
+            add("gui.gmodmodels.weapon.info.auto", "auto");
+            add("gui.gmodmodels.weapon.info.same_model", "<mismo>");
+
+            add("gui.gmodmodels.origin.builtin", "Integrado");
+            add("gui.gmodmodels.origin.other", "Otros");
+            add("gui.gmodmodels.emote.category.fortnite", "Fortnite");
+            add("gui.gmodmodels.emote.category.mmd", "MMD");
+            add("gui.gmodmodels.emote.category.pubg", "PUBG");
+            add("gui.gmodmodels.emote.category.mixamo", "Mixamo");
+            add("gui.gmodmodels.emote.category.gmod", "GMod");
+            add("gui.gmodmodels.emote.category.tf2", "TF2");
+            add("gui.gmodmodels.emote.category.label", "EMOTES");
+
+            add("gui.gmodmodels.emote.import.gma_missing", "La carpeta de Workshop o el archivo GMA no existe");
+            add("gui.gmodmodels.emote.import.not_archive", "El archivo seleccionado no es un archivo .gma o .bin");
+            add("gui.gmodmodels.emote.import.invalid_bin", "El archivo .bin seleccionado no contiene un archivo GMAD válido");
+            add("gui.gmodmodels.emote.import.folder_missing", "La carpeta de Workshop no existe");
+            add("gui.gmodmodels.emote.import.target_null", "La carpeta gmod_models de destino es nula");
+            add("gui.gmodmodels.emote.import.target_create_failed", "No se pudo crear la carpeta gmod_models: %s");
+
+            add("tooltip.gmodmodels.weapon.projectile.bullet", "Bala");
+            add("tooltip.gmodmodels.weapon.projectile.heavy_bullet", "Bala pesada");
+            add("tooltip.gmodmodels.weapon.projectile.shotgun_pellet", "Perdigones");
+            add("tooltip.gmodmodels.weapon.projectile.rocket", "Cohete");
+            add("tooltip.gmodmodels.weapon.projectile.grenade", "Granada");
+            add("tooltip.gmodmodels.weapon.projectile.bolt", "Virote");
+            add("tooltip.gmodmodels.weapon.projectile.energy", "Rayo de energía");
+
+            add("command.gmodmodels.emote.list_item", " - %s (%s) [%s]");
+            add("command.gmodmodels.emote.list_more", " ... y %s más (pulsa K para abrir la Rueda de Emotes)");
+            add("command.gmodmodels.emote.list_category_general", "General");
+
+            add("screen.gmodmodels.figure_editor.model.default", "Modelo Source");
+            add("screen.gmodmodels.figure_editor.skin.selector.left", "◀");
+            add("screen.gmodmodels.figure_editor.skin.selector.right", "▶");
+            add("screen.gmodmodels.figure_editor.emote.right_tag.active", "▶");
+            addNextbotKeysSpanish();
+        }
+
+        private void addNextbotKeysEnglish() {
+            add("item.gmodmodels.gmod_nextbot_spawner", "Nextbot Spawner");
+            add("tooltip.gmodmodels.nextbot_spawner.desc", "Right-click block: spawn Nextbot | Right-click air: browser & detector");
+            add("tooltip.gmodmodels.nextbot_spawner.hint", "Right-click Nextbot to configure speed, damage & sound (Survival-only chase)");
+            add("entity.gmodmodels.gmod_nextbot", "GMod Nextbot");
+
+            add("message.gmodmodels.nextbot.none_loaded", "No Nextbots loaded — add a Nextbot .gma to gmod_models");
+            add("message.gmodmodels.nextbot.spawned", "Spawned Nextbot: %s");
+            add("message.gmodmodels.nextbot.deleted", "Deleted Nextbot");
+            add("message.gmodmodels.nextbot.no_target", "Aim at a Nextbot to configure it");
+            add("message.gmodmodels.nextbot.detected", "Detected: %s");
+
+            add("command.gmodmodels.nextbot.list_empty", "No Nextbots loaded");
+            add("command.gmodmodels.nextbot.list_header", "Loaded Nextbots (%s):");
+            add("command.gmodmodels.nextbot.cleared", "Removed %s Nextbot(s)");
+            add("command.gmodmodels.nextbot.detect_invalid", "Invalid path: %s");
+
+            add("screen.gmodmodels.nextbot_config.title", "Nextbot Config");
+            add("screen.gmodmodels.nextbot_config.chase", "Chase Player (Survival)");
+            add("screen.gmodmodels.nextbot_config.speed", "Speed");
+            add("screen.gmodmodels.nextbot_config.scale", "Scale");
+            add("screen.gmodmodels.nextbot_config.chase_range", "Chase Range");
+            add("screen.gmodmodels.nextbot_config.attack", "Attack on Contact");
+            add("screen.gmodmodels.nextbot_config.damage", "Attack Damage");
+            add("screen.gmodmodels.nextbot_config.can_jump", "Can Jump");
+            add("screen.gmodmodels.nextbot_config.jump_power", "Jump Power");
+            add("screen.gmodmodels.nextbot_config.sound", "Chase Music / Sound");
+            add("screen.gmodmodels.nextbot_config.sound_volume", "Sound Volume");
+            add("screen.gmodmodels.nextbot_config.sound_range", "Sound Range");
+            add("screen.gmodmodels.nextbot_config.nextbot_id", "Nextbot");
+            add("screen.gmodmodels.nextbot_config.undo", "Undo");
+            add("screen.gmodmodels.nextbot_config.delete", "Delete");
+            add("screen.gmodmodels.nextbot_config.delete_confirm", "Confirm Delete?");
+            add("screen.gmodmodels.nextbot_config.done", "Done");
+            add("screen.gmodmodels.nextbot_config.reset", "Reset");
+            add("screen.gmodmodels.nextbot_config.status_chasing", "CHASING");
+            add("screen.gmodmodels.nextbot_config.status_idle", "IDLE");
+
+            add("screen.gmodmodels.nextbot_browser.title", "Nextbots & Addon Detector");
+            add("screen.gmodmodels.nextbot_browser.tab_nextbots", "Nextbots");
+            add("screen.gmodmodels.nextbot_browser.tab_detector", "Addon Detector");
+            add("screen.gmodmodels.nextbot_browser.spawn_selected", "Spawn Selected");
+            add("screen.gmodmodels.nextbot_browser.no_nextbots", "No Nextbots detected yet");
+            add("screen.gmodmodels.nextbot_browser.detector_hint", "Enter a .gma, .bin, or addon folder path to identify its type");
+            add("screen.gmodmodels.nextbot_browser.scan_btn", "Scan");
+            add("screen.gmodmodels.nextbot_browser.mounted_addons", "Mounted Addons");
+            add("screen.gmodmodels.nextbot_browser.path_hint", "Path to .gma, .bin, or addon folder...");
+            add("screen.gmodmodels.nextbot_browser.detected_label", "Detected Type");
+            add("screen.gmodmodels.nextbot_browser.confidence", "Confidence: %s%%");
+            add("screen.gmodmodels.nextbot_browser.reasons", "Signals");
+            add("screen.gmodmodels.nextbot_browser.kind.nextbot", "Nextbot");
+            add("screen.gmodmodels.nextbot_browser.kind.weapon", "Weapon");
+            add("screen.gmodmodels.nextbot_browser.kind.player_model", "Playermodel");
+            add("screen.gmodmodels.nextbot_browser.kind.model", "3D Model");
+            add("screen.gmodmodels.nextbot_browser.kind.emote", "Emote Pack");
+            add("screen.gmodmodels.nextbot_browser.kind.npc", "NPC");
+            add("screen.gmodmodels.nextbot_browser.kind.sound_pack", "Sound Pack");
+            add("screen.gmodmodels.nextbot_browser.kind.material_pack", "Material Pack");
+            add("screen.gmodmodels.nextbot_browser.kind.map", "Map");
+            add("screen.gmodmodels.nextbot_browser.kind.other", "Other");
+            add("screen.gmodmodels.nextbot_browser.badge_has_sound", "AUDIO");
+            add("screen.gmodmodels.nextbot_browser.badge_no_sound", "SILENT");
+            add("screen.gmodmodels.nextbot_browser.select_btn", "Select");
+            add("screen.gmodmodels.nextbot_browser.close", "Close");
+        }
+
+        private void addNextbotKeysSpanish() {
+            add("item.gmodmodels.gmod_nextbot_spawner", "Generador de Nextbots");
+            add("tooltip.gmodmodels.nextbot_spawner.desc", "Clic der. en bloque: generar Nextbot | Clic der. en aire: navegador y detector");
+            add("tooltip.gmodmodels.nextbot_spawner.hint", "Clic der. en Nextbot para ajustar velocidad, daño y sonido (solo persigue Supervivencia)");
+            add("entity.gmodmodels.gmod_nextbot", "Nextbot de GMod");
+
+            add("message.gmodmodels.nextbot.none_loaded", "No hay Nextbots cargados — añade un .gma de Nextbot a gmod_models");
+            add("message.gmodmodels.nextbot.spawned", "Nextbot generado: %s");
+            add("message.gmodmodels.nextbot.deleted", "Nextbot eliminado");
+            add("message.gmodmodels.nextbot.no_target", "Apunta a un Nextbot para configurarlo");
+            add("message.gmodmodels.nextbot.detected", "Detectado: %s");
+
+            add("command.gmodmodels.nextbot.list_empty", "No hay Nextbots cargados");
+            add("command.gmodmodels.nextbot.list_header", "Nextbots cargados (%s):");
+            add("command.gmodmodels.nextbot.cleared", "Se eliminaron %s Nextbot(s)");
+            add("command.gmodmodels.nextbot.detect_invalid", "Ruta inválida: %s");
+
+            add("screen.gmodmodels.nextbot_config.title", "Config. de Nextbot");
+            add("screen.gmodmodels.nextbot_config.chase", "Perseguir jugador (Supervivencia)");
+            add("screen.gmodmodels.nextbot_config.speed", "Velocidad");
+            add("screen.gmodmodels.nextbot_config.scale", "Escala");
+            add("screen.gmodmodels.nextbot_config.chase_range", "Rango detección");
+            add("screen.gmodmodels.nextbot_config.attack", "Atacar al contacto");
+            add("screen.gmodmodels.nextbot_config.damage", "Daño de ataque");
+            add("screen.gmodmodels.nextbot_config.can_jump", "Puede saltar");
+            add("screen.gmodmodels.nextbot_config.jump_power", "Fuerza de salto");
+            add("screen.gmodmodels.nextbot_config.sound", "Música / Sonido");
+            add("screen.gmodmodels.nextbot_config.sound_volume", "Volumen sonido");
+            add("screen.gmodmodels.nextbot_config.sound_range", "Rango sonido");
+            add("screen.gmodmodels.nextbot_config.nextbot_id", "Nextbot");
+            add("screen.gmodmodels.nextbot_config.undo", "Deshacer");
+            add("screen.gmodmodels.nextbot_config.delete", "Eliminar");
+            add("screen.gmodmodels.nextbot_config.delete_confirm", "¿Confirmar?");
+            add("screen.gmodmodels.nextbot_config.done", "Listo");
+            add("screen.gmodmodels.nextbot_config.reset", "Restablecer");
+            add("screen.gmodmodels.nextbot_config.status_chasing", "PERSIGUIENDO");
+            add("screen.gmodmodels.nextbot_config.status_idle", "INACTIVO");
+
+            add("screen.gmodmodels.nextbot_browser.title", "Nextbots y Detector");
+            add("screen.gmodmodels.nextbot_browser.tab_nextbots", "Nextbots");
+            add("screen.gmodmodels.nextbot_browser.tab_detector", "Detector Addons");
+            add("screen.gmodmodels.nextbot_browser.spawn_selected", "Generar");
+            add("screen.gmodmodels.nextbot_browser.no_nextbots", "Aún no hay Nextbots detectados");
+            add("screen.gmodmodels.nextbot_browser.detector_hint", "Introduce la ruta de un .gma, .bin o carpeta para identificar su tipo");
+            add("screen.gmodmodels.nextbot_browser.scan_btn", "Escanear");
+            add("screen.gmodmodels.nextbot_browser.mounted_addons", "Addons montados");
+            add("screen.gmodmodels.nextbot_browser.path_hint", "Ruta a .gma, .bin o carpeta de addon...");
+            add("screen.gmodmodels.nextbot_browser.detected_label", "Tipo detectado");
+            add("screen.gmodmodels.nextbot_browser.confidence", "Confianza: %s%%");
+            add("screen.gmodmodels.nextbot_browser.reasons", "Señales");
+            add("screen.gmodmodels.nextbot_browser.kind.nextbot", "Nextbot");
+            add("screen.gmodmodels.nextbot_browser.kind.weapon", "Arma");
+            add("screen.gmodmodels.nextbot_browser.kind.player_model", "Playermodel");
+            add("screen.gmodmodels.nextbot_browser.kind.model", "Modelo 3D");
+            add("screen.gmodmodels.nextbot_browser.kind.emote", "Pack de Emotes");
+            add("screen.gmodmodels.nextbot_browser.kind.npc", "NPC");
+            add("screen.gmodmodels.nextbot_browser.kind.sound_pack", "Pack de Sonido");
+            add("screen.gmodmodels.nextbot_browser.kind.material_pack", "Pack de Materiales");
+            add("screen.gmodmodels.nextbot_browser.kind.map", "Mapa");
+            add("screen.gmodmodels.nextbot_browser.kind.other", "Otro");
+            add("screen.gmodmodels.nextbot_browser.badge_has_sound", "AUDIO");
+            add("screen.gmodmodels.nextbot_browser.badge_no_sound", "SIN AUDIO");
+            add("screen.gmodmodels.nextbot_browser.select_btn", "Elegir");
+            add("screen.gmodmodels.nextbot_browser.close", "Cerrar");
         }
     }
 }

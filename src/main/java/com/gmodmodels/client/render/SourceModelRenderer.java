@@ -151,7 +151,26 @@ public final class SourceModelRenderer implements IClientModelRenderer {
             ModelAppearanceConfig config,
             float partialTick
     ) {
-        renderGuiPreviewWithEmote(graphics, x, y, width, height, yawDeg, pitchDeg, zoom, config, null, 0.0f, partialTick);
+        renderGuiPreviewWithEmote(graphics, x, y, width, height, yawDeg, pitchDeg, zoom, 0.0f, 0.0f, 0.0f, config, null, 0.0f, partialTick);
+    }
+
+    @Override
+    public void renderGuiPreview(
+            GuiGraphics graphics,
+            int x,
+            int y,
+            int width,
+            int height,
+            float yawDeg,
+            float pitchDeg,
+            float zoom,
+            float panX,
+            float panY,
+            float panZ,
+            ModelAppearanceConfig config,
+            float partialTick
+    ) {
+        renderGuiPreviewWithEmote(graphics, x, y, width, height, yawDeg, pitchDeg, zoom, panX, panY, panZ, config, null, 0.0f, partialTick);
     }
 
     /**
@@ -167,6 +186,34 @@ public final class SourceModelRenderer implements IClientModelRenderer {
             float yawDeg,
             float pitchDeg,
             float zoom,
+            ModelAppearanceConfig config,
+            @Nullable EmoteDefinition previewEmote,
+            float emoteElapsedSec,
+            float partialTick
+    ) {
+        renderGuiPreviewWithEmote(
+                graphics, x, y, width, height, yawDeg, pitchDeg, zoom,
+                0.0f, 0.0f, 0.0f, config, previewEmote, emoteElapsedSec, partialTick
+        );
+    }
+
+    /**
+     * Renders the GUI 3D preview with optional emote playback and camera-space pan offsets
+     * ({@code panX} horizontal, {@code panY} vertical, {@code panZ} depth) applied along the
+     * viewer axes.
+     */
+    public void renderGuiPreviewWithEmote(
+            GuiGraphics graphics,
+            int x,
+            int y,
+            int width,
+            int height,
+            float yawDeg,
+            float pitchDeg,
+            float zoom,
+            float panX,
+            float panY,
+            float panZ,
             ModelAppearanceConfig config,
             @Nullable EmoteDefinition previewEmote,
             float emoteElapsedSec,
@@ -226,6 +273,7 @@ public final class SourceModelRenderer implements IClientModelRenderer {
                 float distance = (1.80f * effectiveConfig.scale() * 1.48f) / Math.max(zoom, 0.25f);
                 Matrix4f modelView = new Matrix4f()
                         .translate(0.0f, 0.0f, -distance)
+                        .translate(panX, panY, panZ)
                         .rotateX((float) Math.toRadians(pitchDeg))
                         .rotateY((float) Math.toRadians(yawDeg))
                         .translate(0.0f, -0.90f * effectiveConfig.scale(), 0.0f);
@@ -294,6 +342,7 @@ public final class SourceModelRenderer implements IClientModelRenderer {
 
             Matrix4f modelView = new Matrix4f()
                     .translate(0.0f, 0.0f, -distance)
+                    .translate(panX, panY, panZ)
                     .rotateX((float) Math.toRadians(pitchDeg))
                     .rotateY((float) Math.toRadians(yawDeg))
                     .translate(-centerX, -centerY, -centerZ);
@@ -703,7 +752,7 @@ public final class SourceModelRenderer implements IClientModelRenderer {
 
         Matrix3f normalMatrix = new Matrix3f(modelView).invert().transpose();
         Vector3f playerColor = unpackRgb(config.playerColorRgb());
-        boolean mirrored = modelView.determinant3x3() < 0.0f;
+        boolean mirrored = RenderPassPolicy.shouldFlipFrontFace(projection, modelView);
 
         try (GlStateGuard ignored = new GlStateGuard()) {
             shaderProgram.use();
@@ -812,7 +861,7 @@ public final class SourceModelRenderer implements IClientModelRenderer {
         }
         Matrix3f normalMatrix = new Matrix3f(modelView).invert().transpose();
         Vector3f playerColor = unpackRgb(config.playerColorRgb());
-        boolean mirrored = modelView.determinant3x3() < 0.0f;
+        boolean mirrored = RenderPassPolicy.shouldFlipFrontFace(projection, modelView);
 
         try (GlStateGuard ignored = new GlStateGuard()) {
             shaderProgram.use();
@@ -1174,7 +1223,8 @@ public final class SourceModelRenderer implements IClientModelRenderer {
         VertexConsumer consumer = bufferSource.getBuffer(renderType);
         PoseStack.Pose stackPose = poseStack.last();
         Matrix4f poseMat = stackPose.pose();
-        boolean mirrored = poseMat.determinant3x3() < 0.0f;
+        Matrix4f fullModelView = new Matrix4f(RenderSystem.getModelViewMatrix()).mul(poseMat);
+        boolean mirrored = RenderPassPolicy.shouldFlipFrontFace(RenderSystem.getProjectionMatrix(), fullModelView);
         float[] uvs = mesh.uvs();
         Vector3f tmpNormal = new Vector3f();
 

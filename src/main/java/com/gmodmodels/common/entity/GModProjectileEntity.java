@@ -4,6 +4,7 @@ import com.gmodmodels.animation.SkeletonSolver;
 import com.gmodmodels.animation.ValveBipedMapper;
 import com.gmodmodels.animation.ValveBipedMapper.MappedSkeleton;
 import com.gmodmodels.animation.ValveBipedMapper.ValveBipedBone;
+import com.gmodmodels.api.GModWeaponConfig;
 import com.gmodmodels.api.ISourceModelManager;
 import com.gmodmodels.api.ModelAppearanceConfig;
 import com.gmodmodels.api.SourceModelRegistry;
@@ -11,12 +12,14 @@ import com.gmodmodels.common.item.GModWeaponItem;
 import com.gmodmodels.common.registry.ModAttachments;
 import com.gmodmodels.common.weapon.WeaponProjectileSpec;
 import com.gmodmodels.common.weapon.WeaponProjectileSpec.ProjectileKind;
+import com.gmodmodels.common.weapon.WeaponShotOrigin;
 import com.gmodmodels.source.model.LoadedSourceModel;
 import com.gmodmodels.source.model.SourceBone;
 import net.minecraft.core.particles.BlockParticleOption;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
+import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
 import net.minecraft.network.syncher.EntityDataAccessor;
 import net.minecraft.network.syncher.EntityDataSerializers;
 import net.minecraft.network.syncher.SynchedEntityData;
@@ -68,6 +71,13 @@ public class GModProjectileEntity extends Projectile {
     private static final EntityDataAccessor<Boolean> DATA_EXPLOSIVE =
             SynchedEntityData.defineId(GModProjectileEntity.class, EntityDataSerializers.BOOLEAN);
 
+    // 0 disables the visual offset when an obstruction forced a shorter spawn.
+    private static final EntityDataAccessor<Byte> DATA_LAUNCH_HAND =
+            SynchedEntityData.defineId(GModProjectileEntity.class, EntityDataSerializers.BYTE);
+    // Visual convergence distance only. The client must not repeat the raycast after the player turns.
+    private static final EntityDataAccessor<Float> DATA_AIM_DISTANCE =
+            SynchedEntityData.defineId(GModProjectileEntity.class, EntityDataSerializers.FLOAT);
+
     private static final String NBT_MODEL_ID = "ModelId";
     private static final String NBT_KIND = "Kind";
     private static final String NBT_MODEL_SCALE = "ModelScale";
@@ -86,6 +96,7 @@ public class GModProjectileEntity extends Projectile {
     private float explosionRadius = 0.0f;
     private int maxAgeTicks = 80;
     private boolean hitHandled;
+    private @Nullable Vec3 trackingStart;
 
     public GModProjectileEntity(EntityType<? extends GModProjectileEntity> entityType, Level level) {
         super(entityType, level);
@@ -97,6 +108,31 @@ public class GModProjectileEntity extends Projectile {
         builder.define(DATA_KIND, (byte) ProjectileKind.BULLET.ordinal());
         builder.define(DATA_MODEL_SCALE, 1.0f);
         builder.define(DATA_EXPLOSIVE, false);
+        builder.define(DATA_LAUNCH_HAND, (byte) 0);
+        builder.define(DATA_AIM_DISTANCE, 0.0f);
+    }
+
+    public float getAimDistance() {
+        return this.entityData.get(DATA_AIM_DISTANCE);
+    }
+
+    @Override
+    public void recreateFromPacket(ClientboundAddEntityPacket packet) {
+        super.recreateFromPacket(packet);
+        // A movement update can replace both interpolation endpoints before the first rendered frame.
+        trackingStart = position();
+    }
+
+    public Vec3 getTrackingStart() {
+        return trackingStart != null ? trackingStart : new Vec3(xOld, yOld, zOld);
+    }
+
+    public @Nullable InteractionHand visibleLaunchHand() {
+        return switch (this.entityData.get(DATA_LAUNCH_HAND)) {
+            case 1 -> InteractionHand.MAIN_HAND;
+            case 2 -> InteractionHand.OFF_HAND;
+            default -> null;
+        };
     }
 
     public String getProjectileModelId() {
@@ -245,64 +281,43 @@ public class GModProjectileEntity extends Projectile {
         return Mth.clamp(rawY, 0.25f, Math.max(0.35f, safeEye - 0.08f));
     }
 
-    /**
-     * Positions the projectile at the shooter's right-hand weapon muzzle and aims it toward the
-     * crosshair raycast target.
-     */
     public void launchFrom(LivingEntity shooter, float speed, float spreadDeg) {
         launchFrom(shooter, InteractionHand.MAIN_HAND, speed, spreadDeg);
     }
 
-    /**
-     * Positions the projectile at the held weapon's third-person muzzle height (tracking the active
-     * Source playermodel shoulder height and scale, with wall-clip protection) while converging the
-     * flight vector onto the player's eye crosshair raycast target.
-     */
-    public void launchFrom(
-            LivingEntity shooter,
-            @Nullable InteractionHand hand,
-            float speed,
-            float spreadDeg
-    ) {
-        Vec3 look = shooter.getLookAngle().normalize();
-        Vec3 upRef = Math.abs(look.y) > 0.96 ? new Vec3(0.0, 0.0, 1.0) : new Vec3(0.0, 1.0, 0.0);
-        Vec3 right = look.cross(upRef).normalize();
+    public void launchFrom(LivingEntity shooter, @Nullable InteractionHand hand, float speed, float spreadDeg) {
+        InteractionHand used = hand != null ? hand : InteractionHand.MAIN_HAND;
+        launch(computeLaunch(shooter, used, GModWeaponItem.getConfig(shooter.getItemInHand(used))), speed, spreadDeg);
+    }
 
-        boolean rightHand = true;
-        boolean hasActiveModel = false;
-        float modelScale = 1.0f;
-        float modelShoulderY = Float.NaN;
-
-        if (shooter instanceof Player player) {
-            boolean mainIsRight = player.getMainArm() == HumanoidArm.RIGHT;
-            rightHand = (hand == null || hand == InteractionHand.MAIN_HAND) ? mainIsRight : !mainIsRight;
-            ModelAppearanceConfig cfg = ModAttachments.getPlayerAppearance(player);
-            if (cfg != null && cfg.isActive()) {
-                hasActiveModel = true;
-                modelScale = cfg.scale();
-                ISourceModelManager manager = SourceModelRegistry.get();
-                if (manager != null) {
-                    LoadedSourceModel mdl = manager.getOrLoad(cfg.modelId());
-                    modelShoulderY = resolveModelShoulderHeight(mdl);
-                }
-            }
+    /** All pellets in a shot share a pose and target. Spread is still sampled per entity. */
+    public record Launch(Vec3 position, Vec3 direction, @Nullable InteractionHand visibleHand, float aimDistance) {
+        public Launch(Vec3 position, Vec3 direction, @Nullable InteractionHand visibleHand) {
+            this(position, direction, visibleHand, (float) CROSSHAIR_AIM_RANGE);
         }
+    }
 
+    public static Launch computeLaunch(LivingEntity shooter, InteractionHand hand, GModWeaponConfig weapon) {
+        Vec3 look = shooter.getLookAngle().normalize();
+        boolean rightHand = (hand == InteractionHand.MAIN_HAND) == (shooter.getMainArm() == HumanoidArm.RIGHT);
+        ModelAppearanceConfig appearance = shooter instanceof Player player
+                ? ModAttachments.getPlayerAppearance(player) : ModelAppearanceConfig.DEFAULT;
+        ISourceModelManager manager = SourceModelRegistry.get();
+        LoadedSourceModel playerModel = appearance.isActive() && manager != null
+                ? manager.getOrLoad(appearance.modelId()) : null;
+        float modelScale = appearance.isActive() ? appearance.scale() : 1.0f;
         float gunY = computeGunPivotHeight(
-                modelShoulderY,
-                shooter.getBbHeight(),
-                shooter.getEyeHeight(),
-                modelScale,
-                shooter.isCrouching(),
-                hasActiveModel
-        );
-        float effScale = Mth.clamp(hasActiveModel ? modelScale : 1.0f, 0.45f, 2.5f);
-        double handSign = rightHand ? 1.0 : -1.0;
-
-        Vec3 pivotPos = new Vec3(shooter.getX(), shooter.getY() + gunY, shooter.getZ());
-        Vec3 rawMuzzle = pivotPos
-                .add(look.scale(0.58 * effScale))
-                .add(right.scale(handSign * 0.18 * effScale));
+                resolveModelShoulderHeight(playerModel), shooter.getBbHeight(), shooter.getEyeHeight(),
+                modelScale, shooter.isCrouching(), appearance.isActive());
+        Vec3 pivotPos = shooter.position().add(0.0, gunY, 0.0);
+        Vec3 rawMuzzle = manager != null && weapon.isConfigured()
+                ? WeaponShotOrigin.resolve(shooter, rightHand, weapon, manager, appearance, playerModel) : null;
+        if (rawMuzzle == null) {
+            // With no usable model, use yaw for the lateral axis even when looking vertically.
+            Vec3 right = Vec3.directionFromRotation(0.0f, shooter.getYRot() + 90.0f);
+            float scale = Mth.clamp(modelScale, 0.45f, 2.5f);
+            rawMuzzle = pivotPos.add(look.scale(0.58 * scale)).add(right.scale((rightHand ? 0.18 : -0.18) * scale));
+        }
 
         Level level = shooter.level();
         BlockHitResult muzzleClip = level.clip(new ClipContext(
@@ -315,6 +330,15 @@ public class GModProjectileEntity extends Projectile {
         Vec3 spawnPos = (muzzleClip.getType() == HitResult.Type.BLOCK)
                 ? pivotPos.lerp(muzzleClip.getLocation(), 0.85)
                 : rawMuzzle;
+
+        // Long world models can extend past a point-blank target. Keep the start on its near side.
+        EntityHitResult close = ProjectileUtil.getEntityHitResult(
+                level, shooter, pivotPos, spawnPos, new AABB(pivotPos, spawnPos).inflate(0.3),
+                e -> e.canBeHitByProjectile() && !e.isPassengerOfSameVehicle(shooter)
+                        && !(e instanceof GModProjectileEntity), 0.3f);
+        if (close != null) {
+            spawnPos = pivotPos.lerp(close.getLocation(), 0.85);
+        }
 
         Vec3 eyePos = shooter.getEyePosition();
         Vec3 aimEnd = eyePos.add(look.scale(CROSSHAIR_AIM_RANGE));
@@ -342,12 +366,23 @@ public class GModProjectileEntity extends Projectile {
         }
 
         Vec3 toTarget = aimEnd.subtract(spawnPos);
-        Vec3 aimDir = (toTarget.lengthSqr() > 1.0e-4 && toTarget.dot(look) > MIN_AIM_CONVERGENCE_DOT)
-                ? toTarget.normalize()
-                : look;
+        boolean converge = toTarget.lengthSqr() > 1.0e-4 && toTarget.dot(look) > MIN_AIM_CONVERGENCE_DOT;
+        Vec3 aimDir = converge ? toTarget.normalize() : look;
 
-        this.setPos(spawnPos.x, spawnPos.y, spawnPos.z);
-        this.shoot(aimDir.x, aimDir.y, aimDir.z, speed, spreadDeg);
+        boolean clipped = muzzleClip.getType() == HitResult.Type.BLOCK || close != null;
+        return new Launch(spawnPos, aimDir, clipped ? null : hand,
+                (float) (converge ? toTarget.length() : CROSSHAIR_AIM_RANGE));
+    }
+
+    public void launch(Launch launch, float speed, float spreadDeg) {
+        this.entityData.set(DATA_LAUNCH_HAND, (byte) (launch.visibleHand() == null ? 0
+                : launch.visibleHand() == InteractionHand.MAIN_HAND ? 1 : 2));
+        if (launch.visibleHand() != null && getProjectileKind().isBullet()) {
+            this.entityData.set(DATA_AIM_DISTANCE, launch.aimDistance());
+        }
+        this.setPos(launch.position());
+        Vec3 direction = launch.direction();
+        this.shoot(direction.x, direction.y, direction.z, speed, spreadDeg);
         updateRotationFromVelocity();
     }
 

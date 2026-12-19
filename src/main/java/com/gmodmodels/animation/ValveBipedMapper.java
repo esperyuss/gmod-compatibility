@@ -77,6 +77,7 @@ public final class ValveBipedMapper {
         registerPrimary("valvebiped.bip01_spine", ValveBipedBone.SPINE);
         registerPrimary("valvebiped.bip01_spine1", ValveBipedBone.SPINE1);
         registerPrimary("valvebiped.bip01_spine2", ValveBipedBone.SPINE2);
+        registerPrimary("valvebiped.bip01_spine3", ValveBipedBone.SPINE2);
         registerPrimary("valvebiped.bip01_spine4", ValveBipedBone.SPINE4);
         registerPrimary("valvebiped.bip01_neck1", ValveBipedBone.NECK);
         registerPrimary("valvebiped.bip01_neck", ValveBipedBone.NECK);
@@ -167,17 +168,52 @@ public final class ValveBipedMapper {
         registerFallback("bip_hand_r", ValveBipedBone.R_HAND);
         registerFallback("bip_r_hand", ValveBipedBone.R_HAND);
 
-        // UE4 Mannequin arm conventions
+        // UE4 Mannequin / Blender / generic humanoid conventions
+        registerFallback("pelvis", ValveBipedBone.PELVIS);
+        registerFallback("hips", ValveBipedBone.PELVIS);
+        registerFallback("spine", ValveBipedBone.SPINE);
+        registerFallback("spine_01", ValveBipedBone.SPINE);
+        registerFallback("spine_02", ValveBipedBone.SPINE1);
+        registerFallback("spine_03", ValveBipedBone.SPINE2);
+        registerFallback("neck", ValveBipedBone.NECK);
+        registerFallback("neck_01", ValveBipedBone.NECK);
+        registerFallback("head", ValveBipedBone.HEAD);
         registerFallback("clavicle_l", ValveBipedBone.L_CLAVICLE);
+        registerFallback("l_clavicle", ValveBipedBone.L_CLAVICLE);
         registerFallback("upperarm_l", ValveBipedBone.L_UPPERARM);
+        registerFallback("l_upperarm", ValveBipedBone.L_UPPERARM);
         registerFallback("lowerarm_l", ValveBipedBone.L_FOREARM);
         registerFallback("forearm_l", ValveBipedBone.L_FOREARM);
+        registerFallback("l_forearm", ValveBipedBone.L_FOREARM);
         registerFallback("hand_l", ValveBipedBone.L_HAND);
+        registerFallback("l_hand", ValveBipedBone.L_HAND);
         registerFallback("clavicle_r", ValveBipedBone.R_CLAVICLE);
+        registerFallback("r_clavicle", ValveBipedBone.R_CLAVICLE);
         registerFallback("upperarm_r", ValveBipedBone.R_UPPERARM);
+        registerFallback("r_upperarm", ValveBipedBone.R_UPPERARM);
         registerFallback("lowerarm_r", ValveBipedBone.R_FOREARM);
         registerFallback("forearm_r", ValveBipedBone.R_FOREARM);
+        registerFallback("r_forearm", ValveBipedBone.R_FOREARM);
         registerFallback("hand_r", ValveBipedBone.R_HAND);
+        registerFallback("r_hand", ValveBipedBone.R_HAND);
+        registerFallback("thigh_l", ValveBipedBone.L_THIGH);
+        registerFallback("l_thigh", ValveBipedBone.L_THIGH);
+        registerFallback("calf_l", ValveBipedBone.L_CALF);
+        registerFallback("l_calf", ValveBipedBone.L_CALF);
+        registerFallback("shin_l", ValveBipedBone.L_CALF);
+        registerFallback("foot_l", ValveBipedBone.L_FOOT);
+        registerFallback("l_foot", ValveBipedBone.L_FOOT);
+        registerFallback("toe_l", ValveBipedBone.L_TOE);
+        registerFallback("l_toe", ValveBipedBone.L_TOE);
+        registerFallback("thigh_r", ValveBipedBone.R_THIGH);
+        registerFallback("r_thigh", ValveBipedBone.R_THIGH);
+        registerFallback("calf_r", ValveBipedBone.R_CALF);
+        registerFallback("r_calf", ValveBipedBone.R_CALF);
+        registerFallback("shin_r", ValveBipedBone.R_CALF);
+        registerFallback("foot_r", ValveBipedBone.R_FOOT);
+        registerFallback("r_foot", ValveBipedBone.R_FOOT);
+        registerFallback("toe_r", ValveBipedBone.R_TOE);
+        registerFallback("r_toe", ValveBipedBone.R_TOE);
 
         registerFallback("bip_hip_l", ValveBipedBone.L_THIGH);
         registerFallback("bip_thigh_l", ValveBipedBone.L_THIGH);

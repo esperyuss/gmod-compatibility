@@ -2,6 +2,7 @@ package com.gmodmodels.common.registry;
 
 import com.gmodmodels.GModModelsMod;
 import com.gmodmodels.common.entity.GModFigureEntity;
+import com.gmodmodels.common.entity.GModNextbotEntity;
 import com.gmodmodels.common.entity.GModProjectileEntity;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.world.entity.EntityType;
@@ -32,6 +33,14 @@ public final class ModEntities {
                     .updateInterval(1)
                     .setShouldReceiveVelocityUpdates(true)
                     .build("gmod_projectile"));
+
+    public static final DeferredHolder<EntityType<?>, EntityType<GModNextbotEntity>> GMOD_NEXTBOT =
+            ENTITIES.register("gmod_nextbot", () -> EntityType.Builder.<GModNextbotEntity>of(GModNextbotEntity::new, MobCategory.MISC)
+                    .sized(0.9f, 2.2f)
+                    .clientTrackingRange(50)
+                    .updateInterval(1)
+                    .setShouldReceiveVelocityUpdates(true)
+                    .build("gmod_nextbot"));
 
     private ModEntities() {
     }

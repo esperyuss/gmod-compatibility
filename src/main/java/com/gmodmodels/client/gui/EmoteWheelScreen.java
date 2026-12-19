@@ -3,6 +3,7 @@ package com.gmodmodels.client.gui;
 import com.gmodmodels.api.EmoteDefinition;
 import com.gmodmodels.api.ISourceModelManager;
 import com.gmodmodels.api.SourceModelRegistry;
+import com.gmodmodels.client.ModLanguageManager;
 import com.gmodmodels.client.api.ClientRendererRegistry;
 import com.gmodmodels.client.api.IClientModelRenderer;
 import com.gmodmodels.client.emote.ClientEmoteController;
@@ -35,7 +36,7 @@ import java.util.Locale;
  * Garry's Mod ActMod-inspired translucent Emote Wheel (8 radial favorite slots + stop hub)
  * paired with a full searchable and categorized Emote Library panel.
  */
-public class EmoteWheelScreen extends Screen {
+public class EmoteWheelScreen extends Screen implements ModLanguageManager.LanguageRefreshable {
     private static final int WHEEL_SLOTS = EmotePreferencesStore.MAX_FAVORITES;
 
     private static final int MARGIN = 10;
@@ -87,7 +88,8 @@ public class EmoteWheelScreen extends Screen {
     private String searchQuery = "";
     private String selectedCategory = ""; // "" = All
     private int listScrollOffset;
-    private boolean draggingScrollbar;
+    private final VerticalScrollbar listScrollbar = new VerticalScrollbar();
+    private final VerticalScrollbar chipsScrollbar = new VerticalScrollbar();
 
     private @Nullable EditBox searchBox;
     private @Nullable Button cameraModeButton;
@@ -123,8 +125,17 @@ public class EmoteWheelScreen extends Screen {
     }
 
     @Override
+    public void onModLanguageChanged() {
+        if (this.minecraft != null) {
+            this.rebuildWidgets();
+        }
+    }
+
+    @Override
     protected void init() {
         clearWidgets();
+        listScrollbar.reset();
+        chipsScrollbar.reset();
 
         ISourceModelManager manager = SourceModelRegistry.get();
         if (manager != null && manager.reloadIfDirectoryChanged()) {
@@ -658,7 +669,7 @@ public class EmoteWheelScreen extends Screen {
             graphics.drawCenteredString(this.font, catStr, wheelCx, wheelCy + 2, ACCENT_BLUE);
         } else {
             String countStr = String.valueOf(allEmotes.size());
-            graphics.drawCenteredString(this.font, "EMOTES", wheelCx, wheelCy - 9, ACCENT_BLUE);
+            graphics.drawCenteredString(this.font, Component.translatable("gui.gmodmodels.emote.category.label"), wheelCx, wheelCy - 9, ACCENT_BLUE);
             graphics.drawCenteredString(this.font, countStr, wheelCx, wheelCy + 2, TEXT_MUTED);
         }
 
@@ -672,7 +683,10 @@ public class EmoteWheelScreen extends Screen {
         if (chipsAreaW <= 0 || chipsAreaH <= 0) {
             return;
         }
-        boolean mouseInViewport = mouseX >= chipsAreaX && mouseX <= chipsAreaX + chipsAreaW
+        boolean chipsBarHovered = chipsMaxScroll > 0
+                && VerticalScrollbar.isInHitbox(mouseX, mouseY, chipsAreaX + chipsAreaW - 5, chipsAreaX + chipsAreaW + 2, chipsAreaY, chipsAreaY + chipsAreaH);
+        boolean mouseInViewport = !chipsBarHovered && !chipsScrollbar.isDragging()
+                && mouseX >= chipsAreaX && mouseX <= chipsAreaX + chipsAreaW
                 && mouseY >= chipsAreaY && mouseY <= chipsAreaY + chipsAreaH;
 
         graphics.enableScissor(chipsAreaX, chipsAreaY, chipsAreaX + chipsAreaW, chipsAreaY + chipsAreaH);
@@ -696,11 +710,11 @@ public class EmoteWheelScreen extends Screen {
         if (chipsMaxScroll > 0) {
             int barX = chipsAreaX + chipsAreaW - 3;
             int barW = 2;
+            VerticalScrollbar.Thumb thumb = VerticalScrollbar.computeThumb(
+                    chipsAreaY, chipsAreaH, chipsMaxScroll, 10, chipsScrollOffset);
+            int thumbColor = chipsScrollbar.isDragging() ? 0xFFFFFFFF : (chipsBarHovered ? 0xFF63B8F5 : ACCENT_BLUE);
             graphics.fill(barX, chipsAreaY, barX + barW, chipsAreaY + chipsAreaH, 0x661E2936);
-            int totalH = chipsAreaH + chipsMaxScroll;
-            int thumbH = Math.max(10, Math.round(chipsAreaH * (chipsAreaH / (float) totalH)));
-            int thumbY = chipsAreaY + Math.round((chipsAreaH - thumbH) * (chipsScrollOffset / (float) chipsMaxScroll));
-            graphics.fill(barX, thumbY, barX + barW, thumbY + thumbH, ACCENT_BLUE);
+            graphics.fill(barX, thumb.y(), barX + barW, thumb.y() + thumb.height(), thumbColor);
         }
     }
 
@@ -801,12 +815,14 @@ public class EmoteWheelScreen extends Screen {
 
         // Scrollbar
         if (maxScroll > 0) {
-            int totalH = filteredEmotes.size() * ROW_HEIGHT;
             int trackX = listX + listW - 5;
-            graphics.fill(trackX, listY + 1, trackX + 3, listY + listH - 1, 0x44000000);
-            int barH = Math.max(16, (int) ((float) listH * listH / totalH));
-            int barY = listY + 1 + (int) ((float) listScrollOffset / maxScroll * (listH - 2 - barH));
-            graphics.fill(trackX, barY, trackX + 3, barY + barH, draggingScrollbar ? 0xFFFFFFFF : ACCENT_BLUE);
+            int trackTop = listY + 1;
+            int trackH = Math.max(1, listH - 2);
+            boolean barHovered = VerticalScrollbar.isInHitbox(mouseX, mouseY, listX + listW - 7, listX + listW, listY, listY + listH);
+            VerticalScrollbar.Thumb thumb = VerticalScrollbar.computeThumb(trackTop, trackH, maxScroll, 16, listScrollOffset);
+            int thumbColor = listScrollbar.isDragging() ? 0xFFFFFFFF : (barHovered ? 0xFF63B8F5 : ACCENT_BLUE);
+            graphics.fill(trackX, trackTop, trackX + 3, listY + listH - 1, 0x44000000);
+            graphics.fill(trackX, thumb.y(), trackX + 3, thumb.y() + thumb.height(), thumbColor);
         }
     }
 
@@ -883,7 +899,12 @@ public class EmoteWheelScreen extends Screen {
             return true;
         }
 
-        // 2. Check category filter chips
+        // 2. Check category chips scrollbar & filter chips
+        if (chipsMaxScroll > 0
+                && VerticalScrollbar.isInHitbox(mouseX, mouseY, chipsAreaX + chipsAreaW - 5, chipsAreaX + chipsAreaW + 2, chipsAreaY, chipsAreaY + chipsAreaH)) {
+            chipsScrollOffset = chipsScrollbar.beginDrag(mouseY, chipsAreaY, chipsAreaH, chipsMaxScroll, 10, chipsScrollOffset);
+            return true;
+        }
         if (mouseX >= chipsAreaX && mouseX <= chipsAreaX + chipsAreaW
                 && mouseY >= chipsAreaY && mouseY <= chipsAreaY + chipsAreaH) {
             double virtualMouseY = mouseY + chipsScrollOffset;
@@ -902,10 +923,11 @@ public class EmoteWheelScreen extends Screen {
 
         // 3. Check scrollbar drag
         int maxScroll = computeListMaxScroll();
-        if (maxScroll > 0 && mouseX >= listX + listW - 8 && mouseX <= listX + listW
-                && mouseY >= listY && mouseY <= listY + listH) {
-            draggingScrollbar = true;
-            updateScrollFromMouse(mouseY, maxScroll);
+        if (maxScroll > 0
+                && VerticalScrollbar.isInHitbox(mouseX, mouseY, listX + listW - 7, listX + listW, listY, listY + listH)) {
+            int trackTop = listY + 1;
+            int trackH = Math.max(1, listH - 2);
+            listScrollOffset = listScrollbar.beginDrag(mouseY, trackTop, trackH, maxScroll, 16, listScrollOffset);
             return true;
         }
 
@@ -930,20 +952,27 @@ public class EmoteWheelScreen extends Screen {
 
     @Override
     public boolean mouseDragged(double mouseX, double mouseY, int button, double dragX, double dragY) {
-        if (draggingScrollbar && button == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
+        if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT && chipsScrollbar.isDragging()) {
+            if (chipsMaxScroll > 0) {
+                chipsScrollOffset = chipsScrollbar.dragTo(mouseY, chipsAreaY, chipsAreaH, chipsMaxScroll, 10);
+            }
+            return true;
+        }
+        if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT && listScrollbar.isDragging()) {
             int maxScroll = computeListMaxScroll();
             if (maxScroll > 0) {
-                updateScrollFromMouse(mouseY, maxScroll);
-                return true;
+                int trackTop = listY + 1;
+                int trackH = Math.max(1, listH - 2);
+                listScrollOffset = listScrollbar.dragTo(mouseY, trackTop, trackH, maxScroll, 16);
             }
+            return true;
         }
         return super.mouseDragged(mouseX, mouseY, button, dragX, dragY);
     }
 
     @Override
     public boolean mouseReleased(double mouseX, double mouseY, int button) {
-        if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT && draggingScrollbar) {
-            draggingScrollbar = false;
+        if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT && (chipsScrollbar.endDrag() || listScrollbar.endDrag())) {
             return true;
         }
         return super.mouseReleased(mouseX, mouseY, button);
@@ -989,11 +1018,6 @@ public class EmoteWheelScreen extends Screen {
             }
         }
         return super.keyPressed(keyCode, scanCode, modifiers);
-    }
-
-    private void updateScrollFromMouse(double mouseY, int maxScroll) {
-        float ratio = (float) ((mouseY - listY) / Math.max(1.0, listH));
-        listScrollOffset = Mth.clamp(Math.round(ratio * maxScroll), 0, maxScroll);
     }
 
     private void toggleFavoriteEmote(EmoteDefinition def) {
@@ -1053,15 +1077,7 @@ public class EmoteWheelScreen extends Screen {
     }
 
     private static Component categoryLabel(String categoryKey) {
-        if (categoryKey == null || categoryKey.isBlank()) {
-            return Component.translatable("gui.gmodmodels.emote.category.all");
-        }
-        return switch (categoryKey.toLowerCase(Locale.ROOT)) {
-            case "built-in" -> Component.translatable("gui.gmodmodels.emote.category.builtin");
-            case "general" -> Component.translatable("gui.gmodmodels.emote.category.general");
-            case "custom" -> Component.translatable("gui.gmodmodels.emote.category.custom");
-            default -> Component.literal(categoryKey);
-        };
+        return GuiText.emoteCategory(categoryKey);
     }
 
     private static void drawAnnularSector(

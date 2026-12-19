@@ -60,6 +60,18 @@ public record WeaponProjectileSpec(
             return displayLabel;
         }
 
+        public String translationKey() {
+            return "tooltip.gmodmodels.weapon.projectile." + name().toLowerCase(Locale.ROOT);
+        }
+
+        public net.minecraft.network.chat.Component translatedLabel() {
+            return net.minecraft.network.chat.Component.translatable(translationKey());
+        }
+
+        public boolean isBullet() {
+            return this == BULLET || this == HEAVY_BULLET || this == SHOTGUN_PELLET;
+        }
+
         public static ProjectileKind byOrdinal(int ord) {
             return (ord >= 0 && ord < VALUES.length) ? VALUES[ord] : BULLET;
         }
@@ -161,6 +173,27 @@ public record WeaponProjectileSpec(
             return kind.displayLabel() + " x" + pelletCount;
         }
         return kind.displayLabel();
+    }
+
+    /**
+     * Localized projectile label component used in weapon tooltips.
+     */
+    public net.minecraft.network.chat.Component shortDisplayComponent() {
+        net.minecraft.network.chat.Component label = kind.translatedLabel();
+        if (hasCustomModel()) {
+            String shortModel = shortModelName(projectileModelId);
+            if (!shortModel.isEmpty()) {
+                return net.minecraft.network.chat.Component.literal("")
+                        .append(label)
+                        .append(net.minecraft.network.chat.Component.literal(" (" + shortModel + ")"));
+            }
+        }
+        if (pelletCount > 1) {
+            return net.minecraft.network.chat.Component.literal("")
+                    .append(label)
+                    .append(net.minecraft.network.chat.Component.literal(" x" + pelletCount));
+        }
+        return label;
     }
 
     /**

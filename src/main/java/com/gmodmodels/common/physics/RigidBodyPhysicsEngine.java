@@ -327,8 +327,12 @@ public final class RigidBodyPhysicsEngine {
             case SPHERE -> generateSphereContacts(cx, cy, cz, profile.radius(), boxes, outContacts);
             case BOX, HUMANOID, CONVEX_POLYHEDRON -> {
                 generateVertexContacts(cx, cy, cz, state.orientation, profile.contactVertices(), boxes, outContacts);
-                if (profile.shapeType() == PhysicsShapeType.BOX || profile.shapeType() == PhysicsShapeType.HUMANOID) {
+                if (profile.shapeType() == PhysicsShapeType.BOX) {
                     generateBoxReverseContacts(cx, cy, cz, state.orientation, profile.halfExtents(), boxes, outContacts);
+                } else if (profile.shapeType() == PhysicsShapeType.HUMANOID) {
+                    Vector3f he = profile.halfExtents();
+                    generateBoxReverseContacts(cx, cy, cz, state.orientation,
+                            new Vector3f(he.x * 0.90f, he.y * 0.90f, he.z * 0.90f), boxes, outContacts);
                 }
             }
             case CYLINDER -> {
@@ -750,7 +754,7 @@ public final class RigidBodyPhysicsEngine {
         double maxNegZ = 0.0;
 
         for (Contact c : contacts) {
-            float corr = Math.max(0.0f, c.penetration - 0.002f) * 0.55f;
+            float corr = Math.max(0.0f, c.penetration - 0.001f) * 0.70f;
             if (corr <= 0.0f) {
                 continue;
             }
@@ -816,7 +820,12 @@ public final class RigidBodyPhysicsEngine {
             case HUMANOID -> {
                 Vector3f upLocal = state.orientation.transform(new Vector3f(0.0f, 1.0f, 0.0f));
                 double speedSq = state.linearVelocity.lengthSquared();
-                if (upLocal.y > 0.92f && speedSq < 20.0 && state.angularVelocity.lengthSquared() < 6.25f) {
+                if (state.ragdolled) {
+                    if (Math.abs(upLocal.y) < 0.28f && state.angularVelocity.lengthSquared() < 4.5f) {
+                        // Settle prone/side-lying ragdoll cleanly against the ground without wobble
+                        state.angularVelocity.mul((float) Math.exp(-4.5 * dt));
+                    }
+                } else if (upLocal.y > 0.92f && speedSq < 20.0 && state.angularVelocity.lengthSquared() < 6.25f) {
                     // Gently keep standing figures upright when bumped softly; flung figures still tumble freely
                     Vector3f restoreAxis = new Vector3f(upLocal).cross(0.0f, 1.0f, 0.0f);
                     state.angularVelocity.fma(8.5f * dt, restoreAxis);
@@ -889,6 +898,40 @@ public final class RigidBodyPhysicsEngine {
                 }
                 state.angularVelocity.add(tipAxis.mul(0.28f));
                 return true;
+            }
+            case HUMANOID -> {
+                if (!state.ragdolled) {
+                    return false;
+                }
+                Vector3f upW = state.orientation.transform(new Vector3f(0.0f, 1.0f, 0.0f));
+                if (Math.abs(upW.y) > 0.25f) {
+                    // A limp ragdoll must topple flat onto the ground instead of balancing upright or diagonally
+                    Vector3f dir = upW.y >= 0.0f ? upW : new Vector3f(upW).negate();
+                    Vector3f tipAxis = new Vector3f(0.0f, 1.0f, 0.0f).cross(dir);
+                    if (tipAxis.lengthSquared() < 1.0e-5f) {
+                        tipAxis.set(1.0f, 0.0f, 0.0f);
+                    } else {
+                        tipAxis.normalize();
+                    }
+                    state.angularVelocity.add(tipAxis.mul(0.55f));
+                    return true;
+                }
+                Vector3f rx = state.orientation.transform(new Vector3f(1.0f, 0.0f, 0.0f));
+                Vector3f rz = state.orientation.transform(new Vector3f(0.0f, 0.0f, 1.0f));
+                if (Math.abs(rx.y) > 0.25f && Math.abs(rz.y) > 0.25f) {
+                    // Tip off a precarious 45-degree belly/side edge onto a flat resting face
+                    Vector3f dominant = Math.abs(rz.y) >= Math.abs(rx.y) ? rz : rx;
+                    if (dominant.y < 0.0f) {
+                        dominant.negate();
+                    }
+                    Vector3f rollAxis = new Vector3f(dominant).cross(0.0f, 1.0f, 0.0f);
+                    if (rollAxis.lengthSquared() > 1.0e-5f) {
+                        rollAxis.normalize();
+                        state.angularVelocity.add(rollAxis.mul(0.32f));
+                        return true;
+                    }
+                }
+                return false;
             }
             default -> {
                 return false;

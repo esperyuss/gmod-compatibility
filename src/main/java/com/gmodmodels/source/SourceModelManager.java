@@ -6,6 +6,7 @@ import com.gmodmodels.api.SourceModelDescriptor;
 import com.gmodmodels.api.SourceModelMetadata;
 import com.gmodmodels.api.SourceSequenceMeta;
 import com.gmodmodels.common.emote.EmoteCatalog;
+import com.gmodmodels.common.nextbot.NextbotCatalog;
 import com.gmodmodels.common.physics.ModelPhysicsAnalyzer;
 import com.gmodmodels.common.weapon.WeaponAnimationMap;
 import com.gmodmodels.common.weapon.WeaponLuaHints;
@@ -91,6 +92,9 @@ public final class SourceModelManager implements ISourceModelManager {
         if (!EmoteCatalog.getInstance().hasActiveVfs()) {
             EmoteCatalog.getInstance().reload(vfs);
         }
+        if (!NextbotCatalog.getInstance().hasActiveVfs()) {
+            NextbotCatalog.getInstance().reload(vfs);
+        }
     }
 
     @Override
@@ -105,6 +109,7 @@ public final class SourceModelManager implements ISourceModelManager {
             ModelPhysicsAnalyzer.clearCache();
             vfs.rescan();
             EmoteCatalog.getInstance().reload(vfs);
+            NextbotCatalog.getInstance().reload(vfs);
             this.lastDirectoryFingerprint = vfs.computeModelsDirectoryFingerprint();
         }
     }

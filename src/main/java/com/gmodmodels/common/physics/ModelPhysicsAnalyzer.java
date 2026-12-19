@@ -5,6 +5,7 @@ import com.gmodmodels.animation.ValveBipedMapper;
 import com.gmodmodels.animation.ValveBipedMapper.MappedSkeleton;
 import com.gmodmodels.animation.ValveBipedMapper.ValveBipedBone;
 import com.gmodmodels.source.model.LoadedSourceModel;
+import com.gmodmodels.source.model.SourceBone;
 import com.gmodmodels.source.model.SourceMesh;
 import org.jetbrains.annotations.Nullable;
 import org.joml.Matrix4f;
@@ -12,6 +13,7 @@ import org.joml.Quaternionf;
 import org.joml.Vector3f;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
@@ -85,19 +87,35 @@ public final class ModelPhysicsAnalyzer {
         );
 
         List<SourceMesh> activeMeshes = model.collectActiveMeshes(bodygroups);
+        MappedSkeleton rig = ValveBipedMapper.mapSkeleton(model.bones());
+        boolean humanoid = isHumanoidSkeleton(rig);
+        boolean[] coreMappedBones = humanoid ? buildCoreMappedBoneMask(model.bones(), rig) : null;
+        boolean[] excludedHumanoidBones = humanoid ? buildExcludedHumanoidBoneMask(model.bones(), rig, coreMappedBones) : null;
+
         int totalVerts = 0;
         for (SourceMesh mesh : activeMeshes) {
             totalVerts += mesh.vertexCount();
         }
 
         List<Vector3f> transformed = new ArrayList<>(Math.min(MAX_SAMPLED_VERTICES, Math.max(8, totalVerts)));
+        List<Vector3f> strictCoreTransformed = humanoid
+                ? new ArrayList<>(Math.min(MAX_SAMPLED_VERTICES, Math.max(8, totalVerts)))
+                : null;
+        List<Vector3f> coreTransformed = humanoid
+                ? new ArrayList<>(Math.min(MAX_SAMPLED_VERTICES, Math.max(8, totalVerts)))
+                : null;
         if (totalVerts > 0) {
             int stride = Math.max(1, totalVerts / MAX_SAMPLED_VERTICES);
             int globalIdx = 0;
             Vector3f tmp = new Vector3f();
+            int boneCount = model.bones().size();
             for (SourceMesh mesh : activeMeshes) {
                 float[] pos = mesh.positions();
+                int[] boneIds = mesh.boneIds();
+                float[] boneWeights = mesh.boneWeights();
                 int vc = mesh.vertexCount();
+                boolean hasSkinning = boneIds != null && boneWeights != null
+                        && boneIds.length >= vc * 4 && boneWeights.length >= vc * 4 && boneCount > 0;
                 for (int i = 0; i < vc; i++) {
                     if (globalIdx++ % stride != 0) {
                         continue;
@@ -108,7 +126,16 @@ public final class ModelPhysicsAnalyzer {
                     if (Float.isFinite(x) && Float.isFinite(y) && Float.isFinite(z)) {
                         tmp.set(x, y, z);
                         rootBasis.transformPosition(tmp);
-                        transformed.add(new Vector3f(tmp));
+                        Vector3f v = new Vector3f(tmp);
+                        transformed.add(v);
+                        if (humanoid) {
+                            if (isStrictCoreHumanoidVertex(i, hasSkinning, boneIds, boneWeights, coreMappedBones)) {
+                                strictCoreTransformed.add(v);
+                            }
+                            if (isCoreHumanoidVertex(i, hasSkinning, boneIds, boneWeights, excludedHumanoidBones)) {
+                                coreTransformed.add(v);
+                            }
+                        }
                     }
                 }
             }
@@ -142,9 +169,16 @@ public final class ModelPhysicsAnalyzer {
         halfExtents.y = Math.max(PhysicsShapeProfile.MIN_EXTENT, halfExtents.y);
         halfExtents.z = Math.max(PhysicsShapeProfile.MIN_EXTENT, halfExtents.z);
 
-        MappedSkeleton rig = ValveBipedMapper.mapSkeleton(model.bones());
-        if (isHumanoidSkeleton(rig)) {
-            return PhysicsShapeProfile.createHumanoid(localCenter, halfExtents);
+        if (humanoid) {
+            List<Vector3f> coreSource;
+            if (strictCoreTransformed != null && strictCoreTransformed.size() >= Math.max(16, transformed.size() / 6)) {
+                coreSource = strictCoreTransformed;
+            } else if (coreTransformed != null && coreTransformed.size() >= 8) {
+                coreSource = coreTransformed;
+            } else {
+                coreSource = transformed;
+            }
+            return buildTightHumanoidProfile(coreSource, localCenter, halfExtents, totalVerts > 0);
         }
 
         List<Vector3f> centered = new ArrayList<>(transformed.size());
@@ -298,6 +332,237 @@ public final class ModelPhysicsAnalyzer {
                 || rig.has(ValveBipedBone.R_THIGH)
                 || rig.has(ValveBipedBone.L_CALF)
                 || rig.has(ValveBipedBone.R_CALF));
+    }
+
+    private static boolean[] buildCoreMappedBoneMask(List<SourceBone> bones, MappedSkeleton rig) {
+        int count = bones.size();
+        boolean[] coreMapped = new boolean[count];
+        for (ValveBipedBone slot : List.of(
+                ValveBipedBone.PELVIS, ValveBipedBone.SPINE, ValveBipedBone.SPINE1,
+                ValveBipedBone.SPINE2, ValveBipedBone.SPINE4, ValveBipedBone.NECK, ValveBipedBone.HEAD,
+                ValveBipedBone.L_CLAVICLE, ValveBipedBone.R_CLAVICLE,
+                ValveBipedBone.L_THIGH, ValveBipedBone.L_CALF, ValveBipedBone.L_FOOT, ValveBipedBone.L_TOE,
+                ValveBipedBone.R_THIGH, ValveBipedBone.R_CALF, ValveBipedBone.R_FOOT, ValveBipedBone.R_TOE
+        )) {
+            int idx = rig.indexOf(slot);
+            if (idx >= 0 && idx < count) {
+                coreMapped[idx] = true;
+            }
+        }
+        return coreMapped;
+    }
+
+    /**
+     * Marks arm subtrees (T-pose/A-pose outstretched hands) and protruding appendages (tails, capes,
+     * wings, weapons, hair) so they do not inflate the humanoid torso collider and cause floating
+     * when the ragdoll lies horizontally on the ground.
+     */
+    private static boolean[] buildExcludedHumanoidBoneMask(List<SourceBone> bones, MappedSkeleton rig, boolean[] coreMapped) {
+        int count = bones.size();
+        boolean[] excluded = new boolean[count];
+        int lArm = rig.indexOf(ValveBipedBone.L_UPPERARM);
+        int rArm = rig.indexOf(ValveBipedBone.R_UPPERARM);
+        if (lArm >= 0 && lArm < count) {
+            excluded[lArm] = true;
+        }
+        if (rArm >= 0 && rArm < count) {
+            excluded[rArm] = true;
+        }
+
+        for (int i = 0; i < count; i++) {
+            if (coreMapped[i]) {
+                continue;
+            }
+            String lower = bones.get(i).name().toLowerCase(Locale.ROOT);
+            if (isAppendageBoneName(lower)) {
+                excluded[i] = true;
+            }
+        }
+
+        // Propagate exclusion to descendants (bounded for malformed out-of-order skeletons)
+        for (int i = 0; i < count; i++) {
+            if (excluded[i] || coreMapped[i]) {
+                continue;
+            }
+            int parent = bones.get(i).parentIndex();
+            for (int depth = 0; depth < count && parent >= 0 && parent < count; depth++) {
+                if (excluded[parent]) {
+                    excluded[i] = true;
+                    break;
+                }
+                parent = bones.get(parent).parentIndex();
+            }
+        }
+        return excluded;
+    }
+
+    private static boolean isStrictCoreHumanoidVertex(
+            int vertexIdx,
+            boolean hasSkinning,
+            int[] boneIds,
+            float[] boneWeights,
+            boolean[] coreMappedBones
+    ) {
+        if (!hasSkinning || coreMappedBones == null || coreMappedBones.length == 0) {
+            return false;
+        }
+        int base = vertexIdx * 4;
+        float coreWeight = 0.0f;
+        float otherWeight = 0.0f;
+        for (int k = 0; k < 4; k++) {
+            float w = boneWeights[base + k];
+            if (!Float.isFinite(w) || w <= 1.0e-4f) {
+                continue;
+            }
+            int boneId = boneIds[base + k];
+            if (boneId >= 0 && boneId < coreMappedBones.length && coreMappedBones[boneId]) {
+                coreWeight += w;
+            } else {
+                otherWeight += w;
+            }
+        }
+        return coreWeight > 0.0f && coreWeight >= otherWeight;
+    }
+
+    private static boolean isAppendageBoneName(String lower) {
+        return lower.contains("tail")
+                || lower.contains("wing")
+                || lower.contains("cape")
+                || lower.contains("cloak")
+                || lower.contains("scarf")
+                || lower.contains("ribbon")
+                || lower.contains("ponytail")
+                || lower.contains("hair")
+                || lower.contains("weapon")
+                || lower.contains("sword")
+                || lower.contains("gun")
+                || lower.contains("backpack")
+                || lower.contains("skirt")
+                || lower.contains("dress")
+                || lower.contains("prop")
+                || lower.contains("attach");
+    }
+
+    private static boolean isCoreHumanoidVertex(
+            int vertexIdx,
+            boolean hasSkinning,
+            int[] boneIds,
+            float[] boneWeights,
+            boolean[] excludedBones
+    ) {
+        if (!hasSkinning || excludedBones == null || excludedBones.length == 0) {
+            return true;
+        }
+        int base = vertexIdx * 4;
+        float coreWeight = 0.0f;
+        float excludedWeight = 0.0f;
+        for (int k = 0; k < 4; k++) {
+            float w = boneWeights[base + k];
+            if (!Float.isFinite(w) || w <= 1.0e-4f) {
+                continue;
+            }
+            int boneId = boneIds[base + k];
+            if (boneId >= 0 && boneId < excludedBones.length && excludedBones[boneId]) {
+                excludedWeight += w;
+            } else {
+                coreWeight += w;
+            }
+        }
+        if (coreWeight + excludedWeight <= 1.0e-4f) {
+            return true;
+        }
+        return coreWeight >= excludedWeight;
+    }
+
+    /**
+     * Computes tight, floor-accurate core torso/body bounds for a humanoid character from core
+     * (non-arm, non-appendage) vertices using torso-band percentiles so lying flat never hovers.
+     */
+    private static PhysicsShapeProfile buildTightHumanoidProfile(
+            List<Vector3f> coreVerts,
+            Vector3f fallbackCenter,
+            Vector3f fallbackHalfExtents,
+            boolean hasMeshVertices
+    ) {
+        if (!hasMeshVertices || coreVerts.size() < 8) {
+            return PhysicsShapeProfile.createHumanoid(fallbackCenter, fallbackHalfExtents);
+        }
+
+        int n = coreVerts.size();
+        float[] ys = new float[n];
+        float minY = Float.POSITIVE_INFINITY;
+        for (int i = 0; i < n; i++) {
+            float y = coreVerts.get(i).y;
+            ys[i] = y;
+            if (y < minY) {
+                minY = y;
+            }
+        }
+        Arrays.sort(ys);
+        float maxY = percentileSorted(ys, 0.99f);
+        float height = Math.max(0.20f, maxY - minY);
+        float hy = Math.max(PhysicsShapeProfile.MIN_EXTENT, height * 0.5f);
+        float cy = minY + hy;
+
+        // Collect torso-band vertices (excluding feet/toes & tall ears/horns) for true chest/belly/side thickness
+        float bandMinY = minY + height * 0.14f;
+        float bandMaxY = minY + height * 0.86f;
+        float[] xs = new float[n];
+        float[] zs = new float[n];
+        int bandCount = 0;
+        for (int i = 0; i < n; i++) {
+            Vector3f v = coreVerts.get(i);
+            if (v.y >= bandMinY && v.y <= bandMaxY) {
+                xs[bandCount] = v.x;
+                zs[bandCount] = v.z;
+                bandCount++;
+            }
+        }
+        if (bandCount < 6) {
+            bandCount = n;
+            for (int i = 0; i < n; i++) {
+                Vector3f v = coreVerts.get(i);
+                xs[i] = v.x;
+                zs[i] = v.z;
+            }
+        }
+
+        Arrays.sort(xs, 0, bandCount);
+        Arrays.sort(zs, 0, bandCount);
+        float xLo = percentileSorted(xs, bandCount, 0.06f);
+        float xHi = percentileSorted(xs, bandCount, 0.94f);
+        float zLo = percentileSorted(zs, bandCount, 0.06f);
+        float zHi = percentileSorted(zs, bandCount, 0.94f);
+
+        float cx = 0.5f * (xLo + xHi);
+        float cz = 0.5f * (zLo + zHi);
+        float minHoriz = Math.max(PhysicsShapeProfile.MIN_EXTENT, height * 0.075f);
+        float hx = clamp(0.5f * (xHi - xLo), minHoriz, Math.max(minHoriz, height * 0.34f));
+        float hz = clamp(0.5f * (zHi - zLo), minHoriz, Math.max(minHoriz, height * 0.28f));
+
+        return PhysicsShapeProfile.createHumanoid(
+                new Vector3f(cx, cy, cz),
+                new Vector3f(hx, hy, hz)
+        );
+    }
+
+    private static float percentileSorted(float[] sorted, float q) {
+        return percentileSorted(sorted, sorted.length, q);
+    }
+
+    private static float percentileSorted(float[] sorted, int length, float q) {
+        if (length <= 0) {
+            return 0.0f;
+        }
+        float pos = clamp(q, 0.0f, 1.0f) * (length - 1);
+        int lo = (int) Math.floor(pos);
+        int hi = Math.min(length - 1, lo + 1);
+        float frac = pos - lo;
+        return sorted[lo] + (sorted[hi] - sorted[lo]) * frac;
+    }
+
+    private static float clamp(float value, float min, float max) {
+        return Math.max(min, Math.min(max, value));
     }
 
     private static float relativeRmsErrorSphere(float[] sMesh, float radius) {

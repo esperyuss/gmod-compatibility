@@ -15,6 +15,7 @@ public final class RigidBodyState {
 
     public boolean grounded;
     public boolean inWater;
+    public boolean ragdolled;
     public int sleepTicks;
     public float maxImpactSpeed;
 

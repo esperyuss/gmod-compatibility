@@ -81,6 +81,7 @@ public final class GModRenderEvents {
         boolean useSourcePlayerModel = config != null && config.isActive()
                 && (model != null || SourceModelRenderer.isMissingModelError3DEnabled());
         ClientEmoteController emoteController = ClientEmoteController.getInstance();
+        boolean gamePaused = emoteController.syncAndGetGamePaused();
         boolean emoting = emoteController.isEmoting(player);
 
         if (!useSourcePlayerModel) {
@@ -168,7 +169,8 @@ public final class GModRenderEvents {
             labelHeight = Math.max(1.5f, 1.8f * config.scale() + 0.4f);
         } else {
             String instanceKey = "player:" + player.getUUID();
-            float dt = inShadowPass ? 0.0f : RENDERER.computeDeltaSeconds(instanceKey, config.frozen());
+            boolean animationPaused = config.frozen() || gamePaused;
+            float dt = inShadowPass ? 0.0f : RENDERER.computeDeltaSeconds(instanceKey, animationPaused);
             float ageSeconds = config.frozen() ? 0.0f : (player.tickCount + partialTick) / 20.0f;
 
             Vector3f worldPos = new Vector3f(

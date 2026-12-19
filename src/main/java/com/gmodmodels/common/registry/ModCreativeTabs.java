@@ -24,6 +24,8 @@ public final class ModCreativeTabs {
                         output.accept(ModItems.GMOD_TOOLGUN.get());
                         output.accept(ModItems.GMOD_GRAVITY_GUN.get());
                         output.accept(ModItems.GMOD_WEAPON.get());
+                        output.accept(ModItems.GMOD_MODEL_EDITOR.get());
+                        output.accept(ModItems.GMOD_NEXTBOT_SPAWNER.get());
                     })
                     .build());
 

@@ -4,6 +4,8 @@ import com.gmodmodels.common.physics.PhysicsShapeProfile;
 import com.gmodmodels.common.physics.RigidBodyPhysicsEngine;
 import com.gmodmodels.common.physics.RigidBodyState;
 import com.gmodmodels.common.physics.VoxelCollider;
+import com.gmodmodels.common.ragdoll.MobRagdollManager;
+import com.gmodmodels.common.ragdoll.RagdollRestTimer;
 import net.minecraft.world.phys.AABB;
 import org.joml.Vector3f;
 import org.junit.jupiter.api.Test;
@@ -25,6 +27,58 @@ class RigidBodyPhysicsEngineTest {
             }
         }
     };
+
+    @Test
+    void thrownFigureCanSettleAndStandOnTiledFloor() {
+        PhysicsShapeProfile profile = PhysicsShapeProfile.defaultHumanoid();
+        RigidBodyState state = new RigidBodyState();
+        state.comPosition.set(0, 3, 0);
+        state.linearVelocity.set(12, 4, 2);
+        state.angularVelocity.set(6, 2, 1);
+        RagdollRestTimer timer = new RagdollRestTimer();
+        boolean asleep = false;
+        for (int tick = 0; tick < 300; tick++) {
+            asleep = asleep || RigidBodyPhysicsEngine.stepTick(state, profile, TILED_FLAT_FLOOR);
+            if (timer.tick(state, asleep, RagdollRestTimer.FIGURE_TICKS)) {
+                assertTrue(tick >= 60);
+                assertTrue(state.comPosition.y - profile.supportDownY(state.orientation) > -0.01,
+                        "A floor contact must not block the standing clearance check");
+                var upright = MobRagdollManager.computeUprightTargetOrientation(state.orientation);
+                assertEquals(1, upright.transform(new Vector3f(0, 1, 0)).y, 1e-5);
+                return;
+            }
+        }
+        fail("Thrown figure never became eligible for recovery");
+    }
+
+    @Test
+    void ragdolledHumanoidDropsFlatOntoFloorInsteadOfBalancingUprightOrFloating() {
+        PhysicsShapeProfile profile = PhysicsShapeProfile.createHumanoid(
+                new Vector3f(0.0f, 0.68f, 0.0f),
+                new Vector3f(0.15f, 0.68f, 0.12f)
+        );
+        RigidBodyState state = new RigidBodyState();
+        state.ragdolled = true;
+        state.comPosition.set(0.5, 1.5, 0.5);
+        state.orientation.rotateX((float) Math.toRadians(6.0)); // gentle release nearly upright
+        state.angularVelocity.set(0.5f, 0.0f, 0.2f);
+
+        boolean settled = false;
+        for (int t = 0; t < 240; t++) {
+            if (RigidBodyPhysicsEngine.stepTick(state, profile, TILED_FLAT_FLOOR)) {
+                settled = true;
+                break;
+            }
+        }
+        assertTrue(settled, "Ragdolled humanoid should topple and settle cleanly on flat floor");
+        Vector3f upW = state.orientation.transform(new Vector3f(0.0f, 1.0f, 0.0f));
+        assertTrue(Math.abs(upW.y) < 0.25f,
+                "Ragdolled humanoid must collapse flat onto floor instead of staying upright, upY=" + upW.y);
+        float supportDown = profile.supportDownY(state.orientation);
+        assertTrue(state.comPosition.y <= 0.20 && Math.abs(state.comPosition.y - supportDown) < 0.02,
+                "Settled prone humanoid COM must rest flush on floor: comY=" + state.comPosition.y
+                        + ", supportDown=" + supportDown);
+    }
 
     @Test
     void sphereRollsFurtherThanCubeAndBouncesOnDrop() {

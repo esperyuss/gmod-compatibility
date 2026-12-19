@@ -8,6 +8,7 @@ import com.gmodmodels.api.SourceModelDescriptor;
 import com.gmodmodels.api.SourceModelRegistry;
 import com.gmodmodels.api.WeaponAnimSlot;
 import com.gmodmodels.api.WeaponCategory;
+import com.gmodmodels.client.ModLanguageManager;
 import com.gmodmodels.client.api.ClientRendererRegistry;
 import com.gmodmodels.client.api.GModClientBridgeRegistry;
 import com.gmodmodels.client.api.IClientModelRenderer;
@@ -70,7 +71,7 @@ import java.util.function.DoubleFunction;
 /**
  * Garry's Mod-styled translucent model selector and customization screen for playermodels and world figures.
  */
-public class GModModelScreen extends Screen {
+public class GModModelScreen extends Screen implements ModLanguageManager.LanguageRefreshable {
     private static final int MARGIN = 10;
     private static final int HEADER_HEIGHT = 24;
     private static final int FOOTER_HEIGHT = 30;
@@ -136,17 +137,18 @@ public class GModModelScreen extends Screen {
     private ModelAppearanceConfig workingConfig;
     private float workingYaw;
 
-    private RightTab activeTab = RightTab.BODYGROUPS;
+    private RightTab activeTab = RightTab.POSE_SCALE;
     private CatalogFilter catalogFilter = CatalogFilter.ALL;
     private String searchQuery = "";
-    private float previewYaw = 25.0f;
-    private float previewPitch = -8.0f;
-    private float previewZoom = 1.0f;
+    private final PreviewViewState preview = new PreviewViewState();
     private boolean draggingPreview;
+    private boolean panningPreview;
 
     private int modelScrollOffset;
     private int rightScrollOffset;
     private int rightMaxScroll;
+    private final VerticalScrollbar modelScrollbar = new VerticalScrollbar();
+    private final VerticalScrollbar rightScrollbar = new VerticalScrollbar();
 
     private final List<SourceModelDescriptor> allModels = new ArrayList<>();
     private final List<CatalogItem> catalogItems = new ArrayList<>();
@@ -194,7 +196,7 @@ public class GModModelScreen extends Screen {
     private int footerY;
 
     public GModModelScreen(@Nullable Integer editingEntityId, ModelAppearanceConfig initialConfig, float initialYaw) {
-        this(editingEntityId, initialConfig, initialYaw, RightTab.BODYGROUPS, false);
+        this(editingEntityId, initialConfig, initialYaw, RightTab.POSE_SCALE, false);
     }
 
     private GModModelScreen(
@@ -209,7 +211,7 @@ public class GModModelScreen extends Screen {
                 : "gui.gmodmodels.title.playermodel"));
         this.editingEntityId = editingEntityId;
         this.openedForWeaponShortcut = openedForWeaponShortcut;
-        this.activeTab = initialTab != null ? initialTab : RightTab.BODYGROUPS;
+        this.activeTab = initialTab != null ? initialTab : RightTab.POSE_SCALE;
         CustomFoldersStore folderStore = CustomFoldersStore.getInstance();
         this.catalogFilter = openedForWeaponShortcut
                 ? CatalogFilter.WEAPONS
@@ -265,6 +267,11 @@ public class GModModelScreen extends Screen {
     }
 
     @Override
+    public void onModLanguageChanged() {
+        this.rebuildWidgets();
+    }
+
+    @Override
     public void onClose() {
         persistBrowserState();
         flushPerModelRotations();
@@ -290,6 +297,8 @@ public class GModModelScreen extends Screen {
         filterButtons.clear();
         tabWidgets.clear();
         folderNameBox = null;
+        modelScrollbar.reset();
+        rightScrollbar.reset();
 
         ISourceModelManager manager = SourceModelRegistry.get();
         if (manager != null && manager.reloadIfDirectoryChanged()) {
@@ -429,13 +438,13 @@ public class GModModelScreen extends Screen {
         }
         nextLeftY += 37;
 
-        int bottomButtonsHeight = 44;
+        int bottomButtonsHeight = 65;
         listX = leftX + innerPad;
         listY = nextLeftY;
         listW = fullLeftW;
         listH = Math.max(40, leftY + leftH - innerPad - bottomButtonsHeight - 4 - listY);
 
-        int leftBtnY = leftY + leftH - innerPad - 40;
+        int leftBtnY = leftY + leftH - innerPad - 60;
         int fullLeftBtnW = leftW - innerPad * 2;
         int halfLeftBtnW = (fullLeftBtnW - 4) / 2;
         addRenderableWidget(Button.builder(
@@ -460,6 +469,17 @@ public class GModModelScreen extends Screen {
                 .bounds(leftX + innerPad, leftBtnY + 21, fullLeftBtnW, 18)
                 .build());
 
+        addRenderableWidget(Button.builder(
+                        Component.translatable("gui.gmodmodels.settings"),
+                        btn -> {
+                            flushPerModelRotations();
+                            WeaponSettingsStore.getInstance().saveIfDirty();
+                            CustomFoldersStore.getInstance().saveIfDirty();
+                            Minecraft.getInstance().setScreen(new GModSettingsScreen(this));
+                        })
+                .bounds(leftX + innerPad, leftBtnY + 42, fullLeftBtnW, 18)
+                .build());
+
         // Right column: 2 compact rows of tab buttons (4 on row 1, 3 on row 2; 18px high, 2px gap = 38px)
         RightTab[] tabs = RightTab.values();
         int row0Cols = 4;
@@ -480,6 +500,9 @@ public class GModModelScreen extends Screen {
             Button tabBtn = Button.builder(
                             Component.translatable(tab.translationKey),
                             btn -> {
+                                if (!isTabEnabled(tab)) {
+                                    return;
+                                }
                                 this.selectedEmote = null;
                                 this.activeTab = tab;
                                 this.rightScrollOffset = 0;
@@ -549,14 +572,14 @@ public class GModModelScreen extends Screen {
             addRenderableWidget(Button.builder(Component.translatable("gui.gmodmodels.undo_last"), btn -> {
                 PacketDistributor.sendToServer(new ModNetworking.DespawnFiguresPayload(
                         ModNetworking.DespawnMode.UNDO_LAST.ordinal(), 0.0f));
-                setStatusBanner("Undid last figure");
+                setStatusBanner(Component.translatable("gui.gmodmodels.status.undo_last").getString());
             }).bounds(x, footerY, widths[3], btnH).build());
             x += widths[3] + gap;
 
             addRenderableWidget(Button.builder(Component.translatable("gui.gmodmodels.despawn_all"), btn -> {
                 PacketDistributor.sendToServer(new ModNetworking.DespawnFiguresPayload(
                         ModNetworking.DespawnMode.ALL.ordinal(), 0.0f));
-                setStatusBanner("Despawned all figures");
+                setStatusBanner(Component.translatable("gui.gmodmodels.status.despawn_all").getString());
             }).bounds(x, footerY, widths[4], btnH).build());
 
             addRenderableWidget(Button.builder(Component.translatable("gui.gmodmodels.close"), btn -> onClose())
@@ -580,7 +603,7 @@ public class GModModelScreen extends Screen {
                 IGModClientBridge bridge = GModClientBridgeRegistry.get();
                 if (bridge != null) {
                     bridge.sendUpdatePlayerAppearance(workingConfig);
-                    setStatusBanner("Applied to Playermodel!");
+                    setStatusBanner(Component.translatable("gui.gmodmodels.status.applied_playermodel").getString());
                 }
             }).bounds(x, footerY, btnW, btnH).build());
             x += btnW + 6;
@@ -600,6 +623,14 @@ public class GModModelScreen extends Screen {
         }
     }
 
+    private boolean isTabEnabled(RightTab tab) {
+        return switch (tab) {
+            case BODYGROUPS -> !FigureEditorState.getEditableBodyParts(loadedModel).isEmpty();
+            case SKINS -> FigureEditorState.getSkinCount(loadedModel) > 1;
+            default -> true;
+        };
+    }
+
     private void rebuildTabWidgets() {
         for (AbstractWidget widget : tabWidgets) {
             removeWidget(widget);
@@ -607,8 +638,13 @@ public class GModModelScreen extends Screen {
         tabWidgets.clear();
 
         boolean emoteInspector = (selectedEmote != null);
-        for (Button btn : tabButtons.values()) {
+        if (!emoteInspector && !isTabEnabled(activeTab)) {
+            activeTab = RightTab.POSE_SCALE;
+        }
+        for (Map.Entry<RightTab, Button> entry : tabButtons.entrySet()) {
+            Button btn = entry.getValue();
             btn.visible = !emoteInspector;
+            btn.active = isTabEnabled(entry.getKey());
         }
 
         int x = rightX + 8;
@@ -657,7 +693,8 @@ public class GModModelScreen extends Screen {
             String subName = (!subModels.isEmpty() && !subModels.get(current).name().isBlank())
                     ? subModels.get(current).name()
                     : String.valueOf(current);
-            String label = part.name() + ": " + subName + " (" + (current + 1) + "/" + count + ")";
+            String label = Component.translatable("gui.gmodmodels.bodygroup.entry",
+                    part.name(), subName, current + 1, count).getString();
 
             int finalCurrent = current;
             addTabWidget(Button.builder(Component.literal(label), btn -> {
@@ -673,13 +710,13 @@ public class GModModelScreen extends Screen {
         int currentSkin = Mth.clamp(workingConfig.skin(), 0, Math.max(0, skinCount - 1));
         int halfW = (w - 4) / 2;
 
-        addTabWidget(Button.builder(Component.literal("< Prev Skin"), btn -> {
+        addTabWidget(Button.builder(Component.translatable("gui.gmodmodels.skins.prev"), btn -> {
             int next = (currentSkin - 1 + skinCount) % skinCount;
             workingConfig = workingConfig.withSkin(next);
             rebuildTabWidgets();
         }).bounds(x, rightContentY, halfW, 20).build());
 
-        addTabWidget(Button.builder(Component.literal("Next Skin >"), btn -> {
+        addTabWidget(Button.builder(Component.translatable("gui.gmodmodels.skins.next"), btn -> {
             int next = (currentSkin + 1) % skinCount;
             workingConfig = workingConfig.withSkin(next);
             rebuildTabWidgets();
@@ -702,8 +739,10 @@ public class GModModelScreen extends Screen {
                 continue;
             }
             int skinIdx = s;
-            String prefix = (skinIdx == workingConfig.skin()) ? "* " : "";
-            addTabWidget(Button.builder(Component.literal(prefix + "Skin " + skinIdx), btn -> {
+            boolean selectedSkin = skinIdx == workingConfig.skin();
+            addTabWidget(Button.builder(Component.translatable(
+                            selectedSkin ? "gui.gmodmodels.skins.label_selected" : "gui.gmodmodels.skins.label", skinIdx),
+                    btn -> {
                 workingConfig = workingConfig.withSkin(skinIdx);
                 rebuildTabWidgets();
             }).bounds(bx, by, cellW, 18).build());
@@ -720,7 +759,8 @@ public class GModModelScreen extends Screen {
         int b = rgb & 0xFF;
 
         int y = rightContentY + 26;
-        addTabWidget(new ValueSlider(x, y, w, 18, "Red", r / 255.0,
+        addTabWidget(new ValueSlider(x, y, w, 18,
+                Component.translatable("gui.gmodmodels.color.red").getString(), r / 255.0,
                 val -> String.valueOf((int) Math.round(val * 255.0)),
                 val -> {
                     int nr = Mth.clamp((int) Math.round(val * 255.0), 0, 255);
@@ -729,7 +769,8 @@ public class GModModelScreen extends Screen {
                 }));
         y += 22;
 
-        addTabWidget(new ValueSlider(x, y, w, 18, "Green", g / 255.0,
+        addTabWidget(new ValueSlider(x, y, w, 18,
+                Component.translatable("gui.gmodmodels.color.green").getString(), g / 255.0,
                 val -> String.valueOf((int) Math.round(val * 255.0)),
                 val -> {
                     int ng = Mth.clamp((int) Math.round(val * 255.0), 0, 255);
@@ -738,7 +779,8 @@ public class GModModelScreen extends Screen {
                 }));
         y += 22;
 
-        addTabWidget(new ValueSlider(x, y, w, 18, "Blue", b / 255.0,
+        addTabWidget(new ValueSlider(x, y, w, 18,
+                Component.translatable("gui.gmodmodels.color.blue").getString(), b / 255.0,
                 val -> String.valueOf((int) Math.round(val * 255.0)),
                 val -> {
                     int nb = Mth.clamp((int) Math.round(val * 255.0), 0, 255);
@@ -821,7 +863,8 @@ public class GModModelScreen extends Screen {
         double normalizedScale = (workingConfig.scale() - ModelAppearanceConfig.MIN_SCALE)
                 / (ModelAppearanceConfig.MAX_SCALE - ModelAppearanceConfig.MIN_SCALE);
         if (y >= rightContentY && y + 18 <= rightContentBottom) {
-            addTabWidget(new ValueSlider(x, y, w, 18, "Scale", normalizedScale,
+            addTabWidget(new ValueSlider(x, y, w, 18,
+                    Component.translatable("gui.gmodmodels.pose_scale.scale").getString(), normalizedScale,
                     val -> String.format(Locale.ROOT, "%.2fx",
                             ModelAppearanceConfig.MIN_SCALE + val * (ModelAppearanceConfig.MAX_SCALE - ModelAppearanceConfig.MIN_SCALE)),
                     val -> {
@@ -896,15 +939,21 @@ public class GModModelScreen extends Screen {
         // Look at player & Frozen toggles
         int halfW = (w - 4) / 2;
         if (y >= rightContentY && y + 18 <= rightContentBottom) {
+            String lookPrefix = Component.translatable("gui.gmodmodels.look").getString();
+            String lookState = Component.translatable(workingConfig.lookAtPlayer()
+                    ? "gui.gmodmodels.state.on" : "gui.gmodmodels.state.off").getString();
             addTabWidget(Button.builder(
-                    Component.literal("Look: " + (workingConfig.lookAtPlayer() ? "ON" : "OFF")),
+                    Component.literal(lookPrefix + ": " + lookState),
                     btn -> {
                         workingConfig = workingConfig.withLookAtPlayer(!workingConfig.lookAtPlayer());
                         rebuildTabWidgets();
                     }).bounds(x, y, halfW, 18).build());
 
+            String frozenPrefix = Component.translatable("gui.gmodmodels.frozen").getString();
+            String frozenState = Component.translatable(workingConfig.frozen()
+                    ? "gui.gmodmodels.state.on" : "gui.gmodmodels.state.off").getString();
             addTabWidget(Button.builder(
-                    Component.literal("Frozen: " + (workingConfig.frozen() ? "ON" : "OFF")),
+                    Component.literal(frozenPrefix + ": " + frozenState),
                     btn -> {
                         workingConfig = workingConfig.withFrozen(!workingConfig.frozen());
                         rebuildTabWidgets();
@@ -934,7 +983,9 @@ public class GModModelScreen extends Screen {
             int by = y + (i / cols) * 20;
             if (by >= rightContentY && by + 18 <= rightContentBottom) {
                 boolean selected = mode.equalsIgnoreCase(workingConfig.poseMode());
-                String label = selected ? "[" + mode + "]" : mode;
+                String modeLabel = Component.translatable(
+                        "gui.gmodmodels.pose_mode." + mode.toLowerCase(Locale.ROOT)).getString();
+                String label = selected ? "[" + modeLabel + "]" : modeLabel;
                 addTabWidget(Button.builder(Component.literal(label), btn -> {
                     workingConfig = workingConfig.withPoseMode(mode);
                     rebuildTabWidgets();
@@ -950,7 +1001,9 @@ public class GModModelScreen extends Screen {
                 if (y >= rightContentY && y + 18 <= rightContentBottom) {
                     boolean active = "SEQUENCE".equalsIgnoreCase(workingConfig.poseMode())
                             && seq.name().equalsIgnoreCase(workingConfig.sequenceName());
-                    String label = (active ? "* " : "") + "Seq: " + seq.name();
+                    String label = (active
+                            ? Component.translatable("gui.gmodmodels.sequence.label_selected", seq.name())
+                            : Component.translatable("gui.gmodmodels.sequence.label", seq.name())).getString();
                     addTabWidget(Button.builder(Component.literal(label), btn -> {
                         workingConfig = workingConfig.withPoseMode("SEQUENCE").withSequenceName(seq.name());
                         rebuildTabWidgets();
@@ -975,7 +1028,8 @@ public class GModModelScreen extends Screen {
         if (y >= rightContentY && y + 18 <= rightContentBottom) {
             String prefix = Component.translatable("gui.gmodmodels.transitions.duration").getString();
             addTabWidget(new ValueSlider(x, y, w, 18, prefix, normalizedDur,
-                    val -> String.format(Locale.ROOT, "%d ms", Math.round((0.05 + val * 0.45) * 1000.0)),
+                    val -> Component.translatable("gui.gmodmodels.configuration.unit_ms",
+                            Math.round((0.05 + val * 0.45) * 1000.0)).getString(),
                     val -> writeDoubleConfig(ModClientConfig.transitionDurationSeconds, 0.05 + val * 0.45)));
         }
         y += rowStep;
@@ -1175,7 +1229,9 @@ public class GModModelScreen extends Screen {
                 WeaponAnimSlot slot = weaponAnimMap.slotOf(seqName);
                 boolean active = "SEQUENCE".equalsIgnoreCase(workingConfig.poseMode())
                         && seqName.equalsIgnoreCase(workingConfig.sequenceName());
-                String label = (active ? "* " : "") + seqName + " [" + slot.name() + "]";
+                String label = (active
+                        ? Component.translatable("gui.gmodmodels.weapon.slot_label_selected", seqName, slot.name())
+                        : Component.translatable("gui.gmodmodels.weapon.slot_label", seqName, slot.name())).getString();
                 addTabWidget(Button.builder(Component.literal(label), btn -> previewWeaponSequence(seqName))
                         .bounds(x, y, w, 18)
                         .build());
@@ -1266,7 +1322,7 @@ public class GModModelScreen extends Screen {
         // Header title + status
         graphics.drawString(this.font, this.title, MARGIN + 8, MARGIN + 8, TEXT_PRIMARY, true);
         if (editingEntityId != null) {
-            String entityTag = "Entity #" + editingEntityId;
+            String entityTag = Component.translatable("gui.gmodmodels.entity.tag", editingEntityId).getString();
             graphics.drawString(this.font, entityTag, this.width - MARGIN - this.font.width(entityTag) - 8, MARGIN + 8, ACCENT_BLUE, true);
         }
 
@@ -1279,7 +1335,7 @@ public class GModModelScreen extends Screen {
 
         renderModelList(graphics, mouseX, mouseY);
         renderCenterPreview(graphics, partialTick);
-        renderRightTabExtras(graphics);
+        renderRightTabExtras(graphics, mouseX, mouseY);
 
         Button activeFilterBtn = filterButtons.get(catalogFilter);
         if (activeFilterBtn != null) {
@@ -1294,7 +1350,7 @@ public class GModModelScreen extends Screen {
 
         if (selectedEmote == null) {
             Button activeTabBtn = tabButtons.get(activeTab);
-            if (activeTabBtn != null) {
+            if (activeTabBtn != null && activeTabBtn.active) {
                 graphics.fill(
                         activeTabBtn.getX() + 1,
                         activeTabBtn.getY() + activeTabBtn.getHeight() - 2,
@@ -1322,12 +1378,16 @@ public class GModModelScreen extends Screen {
 
         CustomFoldersStore foldersStore = CustomFoldersStore.getInstance();
         boolean popupOpen = hasOpenPopover();
+        int totalH = computeModelListTotalHeight();
+        int maxScroll = Math.max(0, totalH - listH);
+        boolean inModelScrollbar = !popupOpen && maxScroll > 0
+                && VerticalScrollbar.isInHitbox(mouseX, mouseY, listX + listW - 6, listX + listW, listY, listY + listH);
         graphics.enableScissor(listX + 1, listY + 1, listX + listW - 1, listY + listH - 1);
         int y = listY + 2 - modelScrollOffset;
         for (ModelTreeBuilder.Row row : visibleRows) {
             int h = rowHeight(row);
             if (y + h >= listY && y <= listY + listH) {
-                boolean hovered = !popupOpen
+                boolean hovered = !popupOpen && !inModelScrollbar && !modelScrollbar.isDragging()
                         && mouseX >= listX + 2 && mouseX <= listX + listW - 6
                         && mouseY >= Math.max(y, listY) && mouseY <= Math.min(y + h - 2, listY + listH);
 
@@ -1361,11 +1421,14 @@ public class GModModelScreen extends Screen {
                     graphics.drawString(this.font, folderName, listX + 15, y + 5, TEXT_PRIMARY, false);
                 } else if (row instanceof ModelTreeBuilder.FolderRow folder) {
                     renderStandardFolderRow(graphics, y, h, hovered, folder.expanded(), folder.containsSelected(),
-                            folder.groupKey(), folder.modelCount(),
+                            GuiText.originTitle(folder.groupKey()), folder.modelCount(),
                             catalogFilter == CatalogFilter.ALL ? EntryKind.MODEL : null);
                 } else if (row instanceof ModelTreeBuilder.CatalogFolderRow catFolder) {
+                    String folderTitle = catFolder.sectionKind() == EntryKind.EMOTE
+                            ? GuiText.emoteCategory(catFolder.displayTitle()).getString()
+                            : GuiText.originTitle(catFolder.displayTitle());
                     renderStandardFolderRow(graphics, y, h, hovered, catFolder.expanded(), catFolder.containsSelected(),
-                            catFolder.displayTitle(), catFolder.itemCount(),
+                            folderTitle, catFolder.itemCount(),
                             catalogFilter == CatalogFilter.ALL ? catFolder.sectionKind() : null);
                 } else if (row instanceof ModelTreeBuilder.ModelRow modelRow) {
                     SourceModelDescriptor desc = modelRow.descriptor();
@@ -1404,13 +1467,12 @@ public class GModModelScreen extends Screen {
         }
         graphics.disableScissor();
 
-        // Scrollbar indicator
-        int totalH = computeModelListTotalHeight();
-        if (totalH > listH) {
-            int barH = Math.max(16, (int) ((float) listH * listH / totalH));
-            int maxScroll = totalH - listH;
-            int barY = listY + (int) ((float) modelScrollOffset / maxScroll * (listH - barH));
-            graphics.fill(listX + listW - 4, barY, listX + listW - 1, barY + barH, ACCENT_BLUE);
+        // Scrollbar track & draggable thumb
+        if (maxScroll > 0) {
+            VerticalScrollbar.Thumb thumb = VerticalScrollbar.computeThumb(listY, listH, maxScroll, 16, modelScrollOffset);
+            int thumbColor = modelScrollbar.isDragging() ? 0xFFFFFFFF : (inModelScrollbar ? 0xFF63B8F5 : ACCENT_BLUE);
+            graphics.fill(listX + listW - 4, listY, listX + listW - 1, listY + listH, 0x44000000);
+            graphics.fill(listX + listW - 4, thumb.y(), listX + listW - 1, thumb.y() + thumb.height(), thumbColor);
         }
     }
 
@@ -1528,9 +1590,12 @@ public class GModModelScreen extends Screen {
                     py + 2,
                     pw - 4,
                     ph - 4,
-                    previewYaw,
-                    previewPitch,
-                    previewZoom,
+                    preview.yawDeg(),
+                    preview.pitchDeg(),
+                    preview.zoom(),
+                    preview.panX(),
+                    preview.panY(),
+                    preview.panZ(),
                     workingConfig,
                     selectedEmote,
                     elapsedSec,
@@ -1543,21 +1608,28 @@ public class GModModelScreen extends Screen {
                     py + 2,
                     pw - 4,
                     ph - 4,
-                    previewYaw,
-                    previewPitch,
-                    previewZoom,
+                    preview.yawDeg(),
+                    preview.pitchDeg(),
+                    preview.zoom(),
+                    preview.panX(),
+                    preview.panY(),
+                    preview.panZ(),
                     workingConfig,
                     partialTick
             );
         } else {
-            graphics.drawCenteredString(this.font, "Preview renderer unavailable", px + pw / 2, py + ph / 2, TEXT_MUTED);
+            graphics.drawCenteredString(this.font,
+                    Component.translatable("gui.gmodmodels.preview.unavailable"),
+                    px + pw / 2, py + ph / 2, TEXT_MUTED);
         }
 
         String modelLabel;
         if (selectedEmote != null) {
-            modelLabel = selectedEmote.displayName() + " (" + selectedEmote.category() + ")";
+            modelLabel = selectedEmote.displayName() + " (" + GuiText.emoteCategory(selectedEmote.category()).getString() + ")";
         } else {
-            modelLabel = workingConfig.isActive() ? workingConfig.modelId() : "Vanilla (No Source Model)";
+            modelLabel = workingConfig.isActive()
+                    ? workingConfig.modelId()
+                    : Component.translatable("gui.gmodmodels.preview.vanilla").getString();
         }
         graphics.drawCenteredString(
                 this.font,
@@ -1566,16 +1638,18 @@ public class GModModelScreen extends Screen {
                 py + ph + 4,
                 TEXT_PRIMARY
         );
+        String hintText = this.font.plainSubstrByWidth(
+                Component.translatable("gui.gmodmodels.preview_hint").getString(), pw);
         graphics.drawCenteredString(
                 this.font,
-                Component.translatable("gui.gmodmodels.preview_hint"),
+                hintText,
                 centerX + centerW / 2,
                 py + ph + 14,
                 TEXT_MUTED
         );
     }
 
-    private void renderRightTabExtras(GuiGraphics graphics) {
+    private void renderRightTabExtras(GuiGraphics graphics, int mouseX, int mouseY) {
         int x = rightX + 8;
         int w = Math.max(80, rightW - 16);
 
@@ -1585,9 +1659,9 @@ public class GModModelScreen extends Screen {
         }
 
         if (activeTab == RightTab.BODYGROUPS && (loadedModel == null || loadedModel.bodyParts().isEmpty())) {
-            graphics.drawCenteredString(this.font, "No configurable bodygroups", rightX + rightW / 2, rightContentY + 12, TEXT_MUTED);
+            graphics.drawCenteredString(this.font, Component.translatable("gui.gmodmodels.bodygroups.none"), rightX + rightW / 2, rightContentY + 12, TEXT_MUTED);
         } else if (activeTab == RightTab.FLEXES && (loadedModel == null || loadedModel.flexNames().isEmpty())) {
-            graphics.drawCenteredString(this.font, "No facial flexes on this model", rightX + rightW / 2, rightContentY + 36, TEXT_MUTED);
+            graphics.drawCenteredString(this.font, Component.translatable("gui.gmodmodels.flexes.none"), rightX + rightW / 2, rightContentY + 36, TEXT_MUTED);
         } else if (activeTab == RightTab.COLOR) {
             int swatchColor = 0xFF000000 | workingConfig.playerColorRgb();
             graphics.fill(x, rightContentY, x + w, rightContentY + 20, swatchColor);
@@ -1670,10 +1744,13 @@ public class GModModelScreen extends Screen {
 
         if (rightMaxScroll > 0) {
             int trackH = Math.max(16, rightContentBottom - rightContentY);
-            int totalH = trackH + rightMaxScroll;
-            int barH = Math.max(16, (int) ((float) trackH * trackH / totalH));
-            int barY = rightContentY + (int) ((float) rightScrollOffset / rightMaxScroll * (trackH - barH));
-            graphics.fill(rightX + rightW - 4, barY, rightX + rightW - 1, barY + barH, ACCENT_BLUE);
+            VerticalScrollbar.Thumb thumb = VerticalScrollbar.computeThumb(
+                    rightContentY, trackH, rightMaxScroll, 16, rightScrollOffset);
+            boolean barHovered = !hasOpenPopover()
+                    && VerticalScrollbar.isInHitbox(mouseX, mouseY, rightX + rightW - 7, rightX + rightW, rightContentY, rightContentBottom);
+            int thumbColor = rightScrollbar.isDragging() ? 0xFFFFFFFF : (barHovered ? 0xFF63B8F5 : ACCENT_BLUE);
+            graphics.fill(rightX + rightW - 4, rightContentY, rightX + rightW - 1, rightContentBottom, 0x44000000);
+            graphics.fill(rightX + rightW - 4, thumb.y(), rightX + rightW - 1, thumb.y() + thumb.height(), thumbColor);
         }
     }
 
@@ -1693,6 +1770,10 @@ public class GModModelScreen extends Screen {
             closePopovers();
             return true;
         }
+        if (keyCode == GLFW.GLFW_KEY_R && hasShiftDown() && !(folderInputOpen && folderNameBox != null && folderNameBox.isFocused())) {
+            preview.reset();
+            return true;
+        }
         return super.keyPressed(keyCode, scanCode, modifiers);
     }
 
@@ -1700,6 +1781,24 @@ public class GModModelScreen extends Screen {
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
         if (handlePopoverClick(mouseX, mouseY, button)) {
             return true;
+        }
+        if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
+            int modelMaxScroll = Math.max(0, computeModelListTotalHeight() - listH);
+            if (modelMaxScroll > 0
+                    && VerticalScrollbar.isInHitbox(mouseX, mouseY, listX + listW - 6, listX + listW, listY, listY + listH)) {
+                modelScrollOffset = modelScrollbar.beginDrag(mouseY, listY, listH, modelMaxScroll, 16, modelScrollOffset);
+                return true;
+            }
+            if (rightMaxScroll > 0
+                    && VerticalScrollbar.isInHitbox(mouseX, mouseY, rightX + rightW - 7, rightX + rightW, rightContentY, rightContentBottom)) {
+                int trackH = Math.max(16, rightContentBottom - rightContentY);
+                int nextOffset = rightScrollbar.beginDrag(mouseY, rightContentY, trackH, rightMaxScroll, 16, rightScrollOffset);
+                if (nextOffset != rightScrollOffset) {
+                    rightScrollOffset = nextOffset;
+                    rebuildTabWidgets();
+                }
+                return true;
+            }
         }
         if ((button == 0 || button == 1) && isInside(mouseX, mouseY, listX, listY, listW, listH)) {
             double clickY = mouseY - listY - 2 + modelScrollOffset;
@@ -1717,6 +1816,12 @@ public class GModModelScreen extends Screen {
         }
         if (button == 0 && isInside(mouseX, mouseY, centerX + 8, centerY + 8, centerW - 16, centerH - 38)) {
             draggingPreview = true;
+            panningPreview = false;
+            return true;
+        }
+        if (button == 1 && isInside(mouseX, mouseY, centerX + 8, centerY + 8, centerW - 16, centerH - 38)) {
+            draggingPreview = false;
+            panningPreview = true;
             return true;
         }
         return super.mouseClicked(mouseX, mouseY, button);
@@ -1724,9 +1829,30 @@ public class GModModelScreen extends Screen {
 
     @Override
     public boolean mouseDragged(double mouseX, double mouseY, int button, double dragX, double dragY) {
-        if (draggingPreview && button == 0) {
-            previewYaw = Mth.wrapDegrees(previewYaw + (float) dragX * 0.9f);
-            previewPitch = Mth.clamp(previewPitch + (float) dragY * 0.6f, -75.0f, 75.0f);
+        if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT && modelScrollbar.isDragging()) {
+            int maxScroll = Math.max(0, computeModelListTotalHeight() - listH);
+            if (maxScroll > 0) {
+                modelScrollOffset = modelScrollbar.dragTo(mouseY, listY, listH, maxScroll, 16);
+            }
+            return true;
+        }
+        if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT && rightScrollbar.isDragging()) {
+            if (rightMaxScroll > 0) {
+                int trackH = Math.max(16, rightContentBottom - rightContentY);
+                int nextOffset = rightScrollbar.dragTo(mouseY, rightContentY, trackH, rightMaxScroll, 16);
+                if (nextOffset != rightScrollOffset) {
+                    rightScrollOffset = nextOffset;
+                    rebuildTabWidgets();
+                }
+            }
+            return true;
+        }
+        if (button == 0 && draggingPreview) {
+            preview.rotate((float) dragX, (float) dragY);
+            return true;
+        }
+        if (button == 1 && panningPreview) {
+            preview.panScreen((float) dragX, (float) dragY, 0.01f);
             return true;
         }
         return super.mouseDragged(mouseX, mouseY, button, dragX, dragY);
@@ -1735,8 +1861,18 @@ public class GModModelScreen extends Screen {
     @Override
     public boolean mouseReleased(double mouseX, double mouseY, int button) {
         WeaponSettingsStore.getInstance().saveIfDirty();
+        if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT && modelScrollbar.endDrag()) {
+            return true;
+        }
+        if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT && rightScrollbar.endDrag()) {
+            return true;
+        }
         if (button == 0 && draggingPreview) {
             draggingPreview = false;
+            return true;
+        }
+        if (button == 1 && panningPreview) {
+            panningPreview = false;
             return true;
         }
         return super.mouseReleased(mouseX, mouseY, button);
@@ -1750,7 +1886,11 @@ public class GModModelScreen extends Screen {
             return true;
         }
         if (isInside(mouseX, mouseY, centerX + 8, centerY + 8, centerW - 16, centerH - 38)) {
-            previewZoom = Mth.clamp(previewZoom + (float) scrollY * 0.12f, 0.45f, 3.0f);
+            if (hasShiftDown()) {
+                preview.panDepth((float) scrollY * 0.05f);
+            } else {
+                preview.zoomBy((float) scrollY);
+            }
             return true;
         }
         if (isInside(mouseX, mouseY, rightX, rightContentY, rightW, rightContentBottom - rightContentY) && rightMaxScroll > 0) {
@@ -1813,7 +1953,7 @@ public class GModModelScreen extends Screen {
         }
         refreshAvailableModels();
         rebuildTabWidgets();
-        setStatusBanner("Reloaded " + allModels.size() + " model(s)");
+        setStatusBanner(Component.translatable("gui.gmodmodels.status.reloaded_models", allModels.size()).getString());
     }
 
     private void openModelsFolder() {
@@ -1826,7 +1966,7 @@ public class GModModelScreen extends Screen {
             Files.createDirectories(dir);
             Util.getPlatform().openPath(dir);
         } catch (IOException ex) {
-            setStatusBanner("Could not open gmod_models folder");
+            setStatusBanner(Component.translatable("gui.gmodmodels.status.open_folder_failed").getString());
         }
     }
 
@@ -2029,7 +2169,8 @@ public class GModModelScreen extends Screen {
         ty += 12;
         graphics.drawString(this.font, this.font.plainSubstrByWidth(emote.displayName(), maxW), x + 7, ty, TEXT_PRIMARY, false);
         ty += 11;
-        graphics.drawString(this.font, this.font.plainSubstrByWidth(emote.category() + " | " + emote.id(), maxW), x + 7, ty, TEXT_MUTED, false);
+        graphics.drawString(this.font, this.font.plainSubstrByWidth(
+                GuiText.emoteCategory(emote.category()).getString() + " | " + emote.id(), maxW), x + 7, ty, TEXT_MUTED, false);
         ty += 13;
 
         List<String> flags = new ArrayList<>();
@@ -2195,7 +2336,7 @@ public class GModModelScreen extends Screen {
                 return true;
             }
             if (activeTab == RightTab.WEAPON) {
-                activeTab = RightTab.BODYGROUPS;
+                activeTab = RightTab.POSE_SCALE;
             }
             selectModel(desc);
             rebuildVisibleRows();
@@ -2247,7 +2388,7 @@ public class GModModelScreen extends Screen {
                 if (resolved != null) {
                     selectEmote(resolved);
                 } else {
-                    setStatusBanner(customEntry.id() + " (missing GMA)");
+                    setStatusBanner(Component.translatable("gui.gmodmodels.status.missing_gma", customEntry.id()).getString());
                 }
             } else {
                 SourceModelDescriptor resolvedDesc = customEntry.modelDescriptor();
@@ -2266,11 +2407,11 @@ public class GModModelScreen extends Screen {
                     if (customEntry.kind() == EntryKind.WEAPON) {
                         activeTab = RightTab.WEAPON;
                     } else if (activeTab == RightTab.WEAPON) {
-                        activeTab = RightTab.BODYGROUPS;
+                        activeTab = RightTab.POSE_SCALE;
                     }
                     selectModel(resolvedDesc);
                 } else {
-                    setStatusBanner(customEntry.id() + " (missing model)");
+                    setStatusBanner(Component.translatable("gui.gmodmodels.status.missing_model", customEntry.id()).getString());
                 }
             }
             rebuildVisibleRows();

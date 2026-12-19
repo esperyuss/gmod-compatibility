@@ -135,6 +135,15 @@ public final class WeaponSettingsStore {
         return !key.isEmpty() && entries.containsKey(key);
     }
 
+    /**
+     * Returns {@code true} only when the user explicitly overrode the model's weapon category,
+     * so merely previewing a playermodel or prop on the Weapon tab never reclassifies it as a weapon.
+     */
+    public boolean hasManualCategory(@Nullable String modelId) {
+        StoredWeaponSettings settings = get(modelId);
+        return settings != null && settings.manualCategory();
+    }
+
     public void put(@Nullable String modelId, @Nullable StoredWeaponSettings settings) {
         String key = normalizeKey(modelId);
         if (key.isEmpty()) {

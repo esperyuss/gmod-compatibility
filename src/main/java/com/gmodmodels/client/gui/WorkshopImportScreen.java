@@ -3,9 +3,11 @@ package com.gmodmodels.client.gui;
 import com.gmodmodels.api.ISourceModelManager;
 import com.gmodmodels.api.ModelAppearanceConfig;
 import com.gmodmodels.api.SourceModelRegistry;
+import com.gmodmodels.client.ModLanguageManager;
 import com.gmodmodels.client.api.ClientRendererRegistry;
 import com.gmodmodels.client.api.IClientModelRenderer;
 import com.gmodmodels.config.ModClientConfig;
+import com.gmodmodels.source.gma.AddonAssetDetector;
 import com.gmodmodels.source.gma.WorkshopBinExtractor;
 import com.gmodmodels.source.gma.WorkshopGmaImporter;
 import com.gmodmodels.source.vpk.SteamSourceLocator;
@@ -23,14 +25,16 @@ import org.lwjgl.glfw.GLFW;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 
 /**
  * First-time and on-demand Garry's Mod Steam Workshop non-destructive {@code .gma} importer screen.
  */
-public class WorkshopImportScreen extends Screen {
+public class WorkshopImportScreen extends Screen implements ModLanguageManager.LanguageRefreshable {
     private static final int BG_BACKDROP_TOP = 0xC80B1016;
     private static final int BG_BACKDROP_BOTTOM = 0xDC111822;
     private static final int BG_PANEL = 0xDD141B24;
@@ -55,8 +59,10 @@ public class WorkshopImportScreen extends Screen {
     private @Nullable Button importButton;
 
     private final List<WorkshopGmaImporter.DiscoveredWorkshopGma> discovered = new ArrayList<>();
+    private final Map<Path, AddonAssetDetector.DetectionResult> detectionCache = new HashMap<>();
     private Component statusMessage = Component.translatable("gui.gmodmodels.workshop.status_invalid");
     private int previewScrollOffset;
+    private final VerticalScrollbar previewScrollbar = new VerticalScrollbar();
 
     private int panelX, panelY, panelW, panelH;
     private int innerX, innerW;
@@ -102,8 +108,16 @@ public class WorkshopImportScreen extends Screen {
     }
 
     @Override
+    public void onModLanguageChanged() {
+        if (this.minecraft != null) {
+            this.rebuildWidgets();
+        }
+    }
+
+    @Override
     protected void init() {
         clearWidgets();
+        previewScrollbar.reset();
 
         panelW = Math.min(440, Math.max(280, this.width - 24));
         panelH = Math.min(264, Math.max(210, this.height - 24));
@@ -200,6 +214,44 @@ public class WorkshopImportScreen extends Screen {
     }
 
     @Override
+    public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (super.mouseClicked(mouseX, mouseY, button)) {
+            return true;
+        }
+        if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
+            int maxScroll = computePreviewMaxScroll();
+            if (maxScroll > 0
+                    && VerticalScrollbar.isInHitbox(mouseX, mouseY, previewX + previewW - 8, previewX + previewW, listTopY, listBottomY)) {
+                int trackH = Math.max(12, listBottomY - listTopY);
+                previewScrollOffset = previewScrollbar.beginDrag(mouseY, listTopY, trackH, maxScroll, 12, previewScrollOffset);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @Override
+    public boolean mouseDragged(double mouseX, double mouseY, int button, double dragX, double dragY) {
+        if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT && previewScrollbar.isDragging()) {
+            int maxScroll = computePreviewMaxScroll();
+            if (maxScroll > 0) {
+                int trackH = Math.max(12, listBottomY - listTopY);
+                previewScrollOffset = previewScrollbar.dragTo(mouseY, listTopY, trackH, maxScroll, 12);
+            }
+            return true;
+        }
+        return super.mouseDragged(mouseX, mouseY, button, dragX, dragY);
+    }
+
+    @Override
+    public boolean mouseReleased(double mouseX, double mouseY, int button) {
+        if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT && previewScrollbar.endDrag()) {
+            return true;
+        }
+        return super.mouseReleased(mouseX, mouseY, button);
+    }
+
+    @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
         if (mouseX >= previewX && mouseX <= previewX + previewW
                 && mouseY >= previewY && mouseY <= previewY + previewH) {
@@ -255,8 +307,19 @@ public class WorkshopImportScreen extends Screen {
                             ? " [OK]"
                             : (WorkshopBinExtractor.isBinFileName(item.sourceFile()) ? " [BIN]" : "");
                     String line = item.subfolderName() + "/" + srcName + " -> " + item.targetFileName() + tag;
-                    String clipped = this.font.plainSubstrByWidth(line, maxTextW);
-                    graphics.drawString(this.font, clipped, previewX + 6, y + 2,
+                    AddonAssetDetector.DetectionResult det = detectionCache.get(item.sourceFile());
+                    int rowX = previewX + 6;
+                    int availW = maxTextW;
+                    if (det != null) {
+                        String kindBadge = NextbotEditorState.kindTag(det.primaryKind());
+                        int badgeColor = NextbotEditorState.kindColor(det.primaryKind());
+                        int badgeW = this.font.width(kindBadge);
+                        graphics.drawString(this.font, kindBadge, rowX, y + 2, badgeColor, false);
+                        rowX += badgeW + 4;
+                        availW = Math.max(24, maxTextW - badgeW - 4);
+                    }
+                    String clipped = this.font.plainSubstrByWidth(line, availW);
+                    graphics.drawString(this.font, clipped, rowX, y + 2,
                             item.alreadyUpToDate() ? TEXT_OK : TEXT_PRIMARY, false);
                 }
                 y += ENTRY_ROW_HEIGHT;
@@ -266,10 +329,13 @@ public class WorkshopImportScreen extends Screen {
             int maxScroll = computePreviewMaxScroll();
             if (maxScroll > 0) {
                 int trackH = Math.max(12, listBottomY - listTopY);
-                int totalH = discovered.size() * ENTRY_ROW_HEIGHT;
-                int barH = Math.max(12, (int) ((float) trackH * trackH / totalH));
-                int barY = listTopY + (int) ((float) previewScrollOffset / maxScroll * (trackH - barH));
-                graphics.fill(previewX + previewW - 4, barY, previewX + previewW - 1, barY + barH, ACCENT_BLUE);
+                boolean barHovered = VerticalScrollbar.isInHitbox(
+                        mouseX, mouseY, previewX + previewW - 8, previewX + previewW, listTopY, listBottomY);
+                VerticalScrollbar.Thumb thumb = VerticalScrollbar.computeThumb(
+                        listTopY, trackH, maxScroll, 12, previewScrollOffset);
+                int thumbColor = previewScrollbar.isDragging() ? 0xFFFFFFFF : (barHovered ? 0xFF63B8F5 : ACCENT_BLUE);
+                graphics.fill(previewX + previewW - 4, listTopY, previewX + previewW - 1, listBottomY, 0x44000000);
+                graphics.fill(previewX + previewW - 4, thumb.y(), previewX + previewW - 1, thumb.y() + thumb.height(), thumbColor);
             }
         }
     }
@@ -284,7 +350,9 @@ public class WorkshopImportScreen extends Screen {
             scanCurrentPath();
         } else {
             discovered.clear();
+            detectionCache.clear();
             previewScrollOffset = 0;
+            previewScrollbar.reset();
             currentPathInModelsDir = false;
             statusMessage = Component.translatable("gui.gmodmodels.workshop.not_found_steam");
             updateImportButtonState();
@@ -293,7 +361,9 @@ public class WorkshopImportScreen extends Screen {
 
     private void scanCurrentPath() {
         discovered.clear();
+        detectionCache.clear();
         previewScrollOffset = 0;
+        previewScrollbar.reset();
         currentPathInModelsDir = false;
 
         Optional<Path> parsed = WorkshopGmaImporter.parseUserPath(currentPathText);
@@ -309,6 +379,18 @@ public class WorkshopImportScreen extends Screen {
         List<WorkshopGmaImporter.DiscoveredWorkshopGma> scanned =
                 WorkshopGmaImporter.scanWorkshop(parsed.get(), targetDir);
         discovered.addAll(scanned);
+        for (WorkshopGmaImporter.DiscoveredWorkshopGma item : scanned) {
+            Path src = item.sourceFile();
+            if (src != null && !detectionCache.containsKey(src)) {
+                try {
+                    AddonAssetDetector.DetectionResult det = AddonAssetDetector.detectPath(src);
+                    if (det != null) {
+                        detectionCache.put(src, det);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        }
 
         if (discovered.isEmpty()) {
             statusMessage = Component.translatable("gui.gmodmodels.workshop.status_empty");
@@ -344,7 +426,7 @@ public class WorkshopImportScreen extends Screen {
         WorkshopGmaImporter.ImportResult result =
                 WorkshopGmaImporter.importFromWorkshop(workshopSource, modelsDir);
         if (result.errorMessage() != null && !result.errorMessage().isBlank()) {
-            statusMessage = Component.literal(result.errorMessage());
+            statusMessage = translateImportError(result.errorMessage());
             return;
         }
 
@@ -409,6 +491,34 @@ public class WorkshopImportScreen extends Screen {
             screen.withInitialStatusBanner(statusBanner);
         }
         mc.setScreen(screen);
+    }
+
+    private static Component translateImportError(String message) {
+        if (message == null || message.isBlank()) {
+            return Component.empty();
+        }
+        if (message.contains("does not exist")) {
+            if (message.startsWith("Workshop folder or GMA")) {
+                return Component.translatable("gui.gmodmodels.emote.import.gma_missing");
+            }
+            if (message.startsWith("Workshop folder")) {
+                return Component.translatable("gui.gmodmodels.emote.import.folder_missing");
+            }
+        }
+        if (message.startsWith("Selected file is not")) {
+            return Component.translatable("gui.gmodmodels.emote.import.not_archive");
+        }
+        if (message.startsWith("Selected .bin file")) {
+            return Component.translatable("gui.gmodmodels.emote.import.invalid_bin");
+        }
+        if (message.startsWith("Target gmod_models directory is null")) {
+            return Component.translatable("gui.gmodmodels.emote.import.target_null");
+        }
+        if (message.startsWith("Failed to create gmod_models directory:")) {
+            String detail = message.substring("Failed to create gmod_models directory:".length()).trim();
+            return Component.translatable("gui.gmodmodels.emote.import.target_create_failed", detail);
+        }
+        return Component.literal(message);
     }
 
     private void updateImportButtonState() {

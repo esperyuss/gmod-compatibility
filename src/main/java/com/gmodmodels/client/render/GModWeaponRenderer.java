@@ -2,6 +2,7 @@ package com.gmodmodels.client.render;
 
 import com.gmodmodels.animation.FirstPersonWeaponArms;
 import com.gmodmodels.animation.SourceHandAttachmentResolver;
+import com.gmodmodels.animation.ThirdPersonWeaponPose;
 import com.gmodmodels.animation.WeaponAnimPlaybackState;
 import com.gmodmodels.animation.WeaponArmRetargeter;
 import com.gmodmodels.api.GModWeaponConfig;
@@ -20,8 +21,6 @@ import com.gmodmodels.common.weapon.WeaponLuaHints;
 import com.gmodmodels.source.model.LoadedSourceModel;
 import com.gmodmodels.source.model.SourceBodyPart;
 import com.gmodmodels.source.model.SourceBone;
-import com.gmodmodels.source.model.SourceMaterial;
-import com.gmodmodels.source.model.SourceMesh;
 import com.gmodmodels.source.model.SourceSequence;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.math.Axis;
@@ -118,7 +117,7 @@ public final class GModWeaponRenderer {
 
         // Fallback for static w_/prop models without a viewmodel skeleton
         return renderStaticFallbackFirstPerson(
-                renderer,
+                renderer, player, hand,
                 arm,
                 weaponModel,
                 weaponConfig,
@@ -267,7 +266,7 @@ public final class GModWeaponRenderer {
      * Renders a configured {@code GModWeaponItem} held in third person on a Source playermodel,
      * preferring live animated folding weapons (from {@code config.modelId()} when free of baked
      * arms), then paired {@code w_} worldmodels with direct hand-bone merging, and falling back to
-     * {@link SourceHandAttachmentResolver}.
+     * the resolved hand grip.
      *
      * @return {@code true} if rendered, {@code false} to allow vanilla fallback.
      */
@@ -344,210 +343,44 @@ public final class GModWeaponRenderer {
         WeaponLuaHints tfaHints = manager.getWeaponLuaHints(weaponConfig.modelId(), weaponConfig.worldModelId());
         TfaSwepData tfa = tfaHints != null ? tfaHints.tfa() : TfaSwepData.EMPTY;
 
-        // Path 0: Live animated weapon mesh (e.g. dh2_sword.mdl or TFA weapons with VElements & bone mods)
-        InteractionHand hand = (rightHand == (player.getMainArm() == HumanoidArm.RIGHT))
-                ? InteractionHand.MAIN_HAND
-                : InteractionHand.OFF_HAND;
+        InteractionHand hand = rightHand == (player.getMainArm() == HumanoidArm.RIGHT)
+                ? InteractionHand.MAIN_HAND : InteractionHand.OFF_HAND;
         LoadedSourceModel viewModel = manager.getOrLoad(weaponConfig.modelId());
-        if (viewModel != null) {
-            ClientWeaponAnimController.WeaponFramePose framePose =
-                    ClientWeaponAnimController.getInstance().advanceAndGetSourcePose(
-                            player,
-                            hand,
-                            viewModel,
-                            weaponConfig,
-                            inShadowPass
-                    );
-            if (framePose != null && framePose.sourcePose() != null) {
-                ModelPoseResult animatedPose = WeaponArmRetargeter.buildThirdPersonAnimatedWeaponPose(
-                        viewModel,
-                        framePose.sourcePose(),
-                        playerModel,
-                        playerPose,
-                        rightHand,
-                        headYawDeg,
-                        headPitchDeg,
-                        weaponConfig.worldmodelScale(),
-                        safePlayerScale
-                );
-                if (animatedPose != null) {
-                    animatedPose = WeaponAnimPlaybackState.applyBoneModScales(viewModel, animatedPose, tfa);
-                    ModelAppearanceConfig animatedAppearance = buildWeaponAppearance(viewModel.modelId(), weaponConfig);
-                    List<TfaSwepData.AttachedElement> vElems = tfa.renderableVElements();
-                    if (!rightHand) {
-                        // SourceModelRenderer flips GL_FRONT_FACE/Blaze3D winding when poseStack has det < 0
-                        poseStack.pushPose();
-                        poseStack.scale(-1.0f, 1.0f, 1.0f);
-                        try {
-                            if (tfa.showViewModel()) {
-                                renderer.renderPreEvaluatedWorldModel(
-                                        viewModel,
-                                        animatedAppearance,
-                                        animatedPose,
-                                        poseStack,
-                                        bufferSource,
-                                        packedLight,
-                                        OverlayTexture.NO_OVERLAY,
-                                        0.0f,
-                                        partialTick
-                                );
-                            }
-                            if (!vElems.isEmpty()) {
-                                renderTfaAttachedElements(
-                                        renderer, manager, viewModel, animatedPose.worldBoneMatrices(),
-                                        vElems, animatedAppearance, false,
-                                        poseStack, bufferSource, packedLight, OverlayTexture.NO_OVERLAY, partialTick
-                                );
-                            }
-                        } finally {
-                            poseStack.popPose();
-                        }
-                    } else {
-                        if (tfa.showViewModel()) {
-                            renderer.renderPreEvaluatedWorldModel(
-                                    viewModel,
-                                    animatedAppearance,
-                                    animatedPose,
-                                    poseStack,
-                                    bufferSource,
-                                    packedLight,
-                                    OverlayTexture.NO_OVERLAY,
-                                    0.0f,
-                                    partialTick
-                            );
-                        }
-                        if (!vElems.isEmpty()) {
-                            renderTfaAttachedElements(
-                                    renderer, manager, viewModel, animatedPose.worldBoneMatrices(),
-                                    vElems, animatedAppearance, false,
-                                    poseStack, bufferSource, packedLight, OverlayTexture.NO_OVERLAY, partialTick
-                            );
-                        }
-                    }
-                    return true;
-                }
-            }
-        }
-
-        String targetModelId = weaponConfig.effectiveWorldModelId();
-        LoadedSourceModel worldModel = manager.getOrLoad(targetModelId);
-        if (worldModel == null && !targetModelId.equals(weaponConfig.modelId())) {
-            worldModel = manager.getOrLoad(weaponConfig.modelId());
-        }
-        if (worldModel == null) {
+        var frame = viewModel == null ? null : ClientWeaponAnimController.getInstance().advanceAndGetSourcePose(
+                player, hand, viewModel, weaponConfig, inShadowPass);
+        ThirdPersonWeaponPose held = ThirdPersonWeaponPose.onSourcePlayer(
+                manager, weaponConfig, tfa, viewModel, frame != null ? frame.sourcePose() : null,
+                playerModel, playerPose, rightHand, safePlayerScale, headYawDeg, headPitchDeg);
+        if (held == null) {
             return false;
         }
 
-        ModelAppearanceConfig weaponAppearance = buildWeaponAppearance(worldModel.modelId(), weaponConfig);
-        List<TfaSwepData.AttachedElement> wElems = tfa.renderableWElements();
-
-        // Path 1: Direct bone-merge when the worldmodel's root bone matches a bone on the player skeleton
-        // (e.g., ValveBiped.Bip01_R_Hand on w_dh2_sword.mdl) and drives mesh geometry.
-        ModelPoseResult boneMergedPose = tryBuildThirdPersonBoneMergedPose(
-                worldModel,
-                weaponConfig,
-                playerModel,
-                playerPose,
-                rightHand,
-                safePlayerScale
-        );
-        if (boneMergedPose != null) {
-            if (tfa.showWorldModel()) {
-                renderer.renderPreEvaluatedWorldModel(
-                        worldModel,
-                        weaponAppearance,
-                        boneMergedPose,
-                        poseStack,
-                        bufferSource,
-                        packedLight,
-                        OverlayTexture.NO_OVERLAY,
-                        0.0f,
-                        partialTick
-                );
-            }
-            if (!wElems.isEmpty()) {
-                renderTfaAttachedElements(
-                        renderer, manager, worldModel, boneMergedPose.worldBoneMatrices(),
-                        wElems, weaponAppearance, false,
-                        poseStack, bufferSource, packedLight, OverlayTexture.NO_OVERLAY, partialTick
-                );
-            }
-            return true;
-        }
-
-        // Path 2: TFA SWEP.Offset worldmodel grip relative to ValveBiped.Bip01_R_Hand / L_Hand
-        if (tfa.worldOffset() != null) {
-            int pHandIdx = findPlayerHandBoneIndex(playerModel, playerPose, rightHand);
-            if (pHandIdx >= 0) {
-                Matrix4f pHandMat = playerPose.worldBoneMatrices()[pHandIdx];
-                Matrix4f offsetBasis = WeaponAnimPlaybackState.computeTfaWorldOffsetBasis(
-                        pHandMat, tfa.worldOffset(), weaponConfig.worldmodelScale(), safePlayerScale);
-                ModelPoseResult offsetPose = WeaponAnimPlaybackState.evaluateBindPoseWithBasis(worldModel, offsetBasis);
-                if (tfa.showWorldModel()) {
-                    renderer.renderPreEvaluatedWorldModel(
-                            worldModel,
-                            weaponAppearance,
-                            offsetPose,
-                            poseStack,
-                            bufferSource,
-                            packedLight,
-                            OverlayTexture.NO_OVERLAY,
-                            0.0f,
-                            partialTick
-                    );
-                }
-                if (!wElems.isEmpty()) {
-                    renderTfaAttachedElements(
-                            renderer, manager, worldModel, offsetPose.worldBoneMatrices(),
-                            wElems, weaponAppearance, false,
-                            poseStack, bufferSource, packedLight, OverlayTexture.NO_OVERLAY, partialTick
-                    );
-                }
-                return true;
-            }
-        }
-
-        // Path 3: General SourceHandAttachmentResolver grip fallback
-        SourceHandAttachmentResolver.ResolvedHandGrip grip =
-                SourceHandAttachmentResolver.resolveHandGrip(playerModel, playerPose, rightHand);
-        if (grip == null) {
-            return false;
-        }
-
-        ModelPoseResult bindPose = WeaponAnimPlaybackState.evaluateWorldBindPose(
-                worldModel, weaponConfig.worldmodelScale());
-
+        LoadedSourceModel model = held.model();
+        ModelAppearanceConfig appearance = buildWeaponAppearance(model.modelId(), weaponConfig);
+        boolean visible = held.animated() ? tfa.showViewModel() : tfa.showWorldModel();
+        var elements = held.animated() ? tfa.renderableVElements() : tfa.renderableWElements();
         poseStack.pushPose();
-        poseStack.mulPose(SourceHandAttachmentResolver.computeThirdPersonItemMatrix(grip, safePlayerScale));
-        // Align Source +X forward from evaluateWorldBindPose onto grip -Z forward
-        poseStack.mulPose(Axis.YP.rotationDegrees(90.0f));
-
-        if (tfa.showWorldModel()) {
-            FirstPersonWeaponArms.BakedArmMask thirdPersonArmMask =
-                    (weaponConfig.worldModelId().isBlank() || worldModel.modelId().equals(weaponConfig.modelId()))
-                            ? FirstPersonWeaponArms.analyzeBakedArms(worldModel, weaponConfig.skin(), weaponConfig.bodygroups())
-                            : null;
-            renderer.renderPreEvaluatedWorldModel(
-                    worldModel,
-                    weaponAppearance,
-                    bindPose,
-                    thirdPersonArmMask,
-                    poseStack,
-                    bufferSource,
-                    packedLight,
-                    OverlayTexture.NO_OVERLAY,
-                    0.0f,
-                    partialTick
-            );
+        try {
+            poseStack.mulPose(held.transform());
+            if (visible) {
+                var mask = held.maskArms()
+                        ? FirstPersonWeaponArms.analyzeBakedArms(model, weaponConfig.skin(), weaponConfig.bodygroups())
+                        : null;
+                renderer.renderPreEvaluatedWorldModel(
+                        model, appearance, held.pose(), mask, poseStack, bufferSource, packedLight,
+                        OverlayTexture.NO_OVERLAY, 0.0f, partialTick);
+            }
+            if (!elements.isEmpty()) {
+                renderTfaAttachedElements(
+                        renderer, manager, model, held.pose().worldBoneMatrices(), elements, appearance, false,
+                        poseStack, bufferSource, packedLight, OverlayTexture.NO_OVERLAY, partialTick);
+            }
+            if (!inShadowPass) {
+                ClientWeaponMuzzle.capture(player, hand, weaponConfig, model, held.pose(), poseStack, false, partialTick);
+            }
+        } finally {
+            poseStack.popPose();
         }
-        if (!wElems.isEmpty()) {
-            renderTfaAttachedElements(
-                    renderer, manager, worldModel, bindPose.worldBoneMatrices(),
-                    wElems, weaponAppearance, false,
-                    poseStack, bufferSource, packedLight, OverlayTexture.NO_OVERLAY, partialTick
-            );
-        }
-        poseStack.popPose();
         return true;
     }
 
@@ -671,6 +504,7 @@ public final class GModWeaponRenderer {
             }
         }
 
+        ClientWeaponMuzzle.capture(player, hand, weaponConfig, weaponModel, weaponPose, poseStack, true, partialTick);
         if (allowFirstPersonArms && equippedPlayerModel != null) {
             renderEquippedPlayerArmsForViewmodel(
                     renderer,
@@ -694,6 +528,8 @@ public final class GModWeaponRenderer {
 
     private static boolean renderStaticFallbackFirstPerson(
             SourceModelRenderer renderer,
+            Player player,
+            InteractionHand hand,
             HumanoidArm arm,
             LoadedSourceModel weaponModel,
             GModWeaponConfig weaponConfig,
@@ -728,6 +564,7 @@ public final class GModWeaponRenderer {
 
         ModelPoseResult bindPose = WeaponAnimPlaybackState.evaluateWorldBindPose(
                 weaponModel, weaponConfig.worldmodelScale());
+        ClientWeaponMuzzle.capture(player, hand, weaponConfig, weaponModel, bindPose, poseStack, true, partialTick);
         renderer.renderPreEvaluatedWorldModel(
                 weaponModel,
                 weaponAppearance,
@@ -793,10 +630,12 @@ public final class GModWeaponRenderer {
                 Matrix4f viewmodelBasis = WeaponAnimPlaybackState.computeViewmodelBasis(weaponConfig.viewmodelScale());
                 ModelPoseResult mergedPose = buildBoneMergedPose(
                         playerModel,
+                        includedBones,
                         weaponWorldBones,
                         weaponExactLookup,
                         weaponShortLookup,
-                        viewmodelBasis
+                        viewmodelBasis,
+                        WeaponAnimPlaybackState.SOURCE_UNITS_TO_METERS * weaponConfig.viewmodelScale()
                 );
                 renderer.renderPreEvaluatedArmSubset(
                         playerModel,
@@ -838,24 +677,45 @@ public final class GModWeaponRenderer {
 
     private static ModelPoseResult buildBoneMergedPose(
             LoadedSourceModel playerModel,
+            BitSet includedArmBones,
             Matrix4f[] weaponWorldBones,
             Map<String, Integer> weaponExactLookup,
             Map<String, Integer> weaponShortLookup,
-            Matrix4f fallbackRootBasis
+            Matrix4f fallbackRootBasis,
+            float fallbackScale
     ) {
         List<SourceBone> playerBones = playerModel.bones();
         int count = playerBones.size();
         Matrix4f[] mergedWorld = new Matrix4f[count];
         byte[] state = new byte[count];
 
+        // Pass 1: copy all matched weapon bones before anchoring unmatched torso ancestors.
+        for (int i = 0; i < count; i++) {
+            Integer weaponIdx = findWeaponBoneIndex(playerBones.get(i).name(), weaponExactLookup, weaponShortLookup);
+            if (weaponIdx != null && weaponIdx >= 0 && weaponIdx < weaponWorldBones.length
+                    && weaponWorldBones[weaponIdx] != null) {
+                mergedWorld[i] = new Matrix4f(weaponWorldBones[weaponIdx]);
+            }
+        }
+
+        // Pass 2: anchor missing/dummy torso ancestors (Clavicle, Spine4, Spine2, Spine1, Spine, Pelvis)
+        // behind the solved shoulders so blended sleeve vertices never pull toward fallbackRootBasis.
+        FirstPersonWeaponArms.anchorUnmatchedTorsoAncestors(
+                playerBones, includedArmBones, mergedWorld, null, fallbackScale
+        );
+
+        for (int i = 0; i < count; i++) {
+            if (mergedWorld[i] != null) {
+                state[i] = 2;
+            }
+        }
+
+        // Pass 3: propagate any remaining unmatched descendant/unrelated bones from their parent or root.
         for (int i = 0; i < count; i++) {
             if (state[i] == 0) {
                 resolveMergedPlayerBone(
                         i,
                         playerBones,
-                        weaponWorldBones,
-                        weaponExactLookup,
-                        weaponShortLookup,
                         fallbackRootBasis,
                         mergedWorld,
                         state
@@ -873,23 +733,12 @@ public final class GModWeaponRenderer {
     private static void resolveMergedPlayerBone(
             int idx,
             List<SourceBone> playerBones,
-            Matrix4f[] weaponWorldBones,
-            Map<String, Integer> weaponExactLookup,
-            Map<String, Integer> weaponShortLookup,
             Matrix4f fallbackRootBasis,
             Matrix4f[] mergedWorld,
             byte[] state
     ) {
         state[idx] = 1;
         SourceBone bone = playerBones.get(idx);
-        Integer weaponIdx = findWeaponBoneIndex(bone.name(), weaponExactLookup, weaponShortLookup);
-        if (weaponIdx != null && weaponIdx >= 0 && weaponIdx < weaponWorldBones.length
-                && weaponWorldBones[weaponIdx] != null) {
-            mergedWorld[idx] = new Matrix4f(weaponWorldBones[weaponIdx]);
-            state[idx] = 2;
-            return;
-        }
-
         Matrix4f local = new Matrix4f().translationRotate(
                 bone.restPos(),
                 new Quaternionf(bone.restQuat()).normalize()
@@ -900,9 +749,6 @@ public final class GModWeaponRenderer {
                 resolveMergedPlayerBone(
                         parent,
                         playerBones,
-                        weaponWorldBones,
-                        weaponExactLookup,
-                        weaponShortLookup,
                         fallbackRootBasis,
                         mergedWorld,
                         state
@@ -913,189 +759,6 @@ public final class GModWeaponRenderer {
             mergedWorld[idx] = new Matrix4f(fallbackRootBasis).mul(local);
         }
         state[idx] = 2;
-    }
-
-    private static @Nullable ModelPoseResult tryBuildThirdPersonBoneMergedPose(
-            LoadedSourceModel worldModel,
-            GModWeaponConfig weaponConfig,
-            LoadedSourceModel playerModel,
-            ModelPoseResult playerPose,
-            boolean rightHand,
-            float playerScale
-    ) {
-        List<SourceBone> wBones = worldModel.bones();
-        List<SourceBone> pBones = playerModel.bones();
-        Matrix4f[] pWorld = playerPose.worldBoneMatrices();
-        if (wBones.isEmpty() || pBones.isEmpty() || pWorld.length == 0) {
-            return null;
-        }
-
-        // Index player bones by exact lowercase and stripped ValveBiped name
-        Map<String, Integer> playerExact = new HashMap<>(pBones.size() * 2);
-        Map<String, Integer> playerShort = new HashMap<>(pBones.size() * 2);
-        for (int i = 0; i < pBones.size() && i < pWorld.length; i++) {
-            if (pWorld[i] == null) {
-                continue;
-            }
-            String lower = pBones.get(i).name().toLowerCase(Locale.ROOT);
-            playerExact.putIfAbsent(lower, i);
-            playerShort.putIfAbsent(stripValveBipedPrefix(lower), i);
-        }
-
-        // Find a root bone on worldModel matching a player bone that actually drives worldModel vertices
-        int matchedWorldRoot = -1;
-        int matchedPlayerBone = -1;
-        List<SourceMesh> activeMeshes = worldModel.collectActiveMeshes(weaponConfig.bodygroups());
-
-        for (int wi = 0; wi < wBones.size(); wi++) {
-            SourceBone wb = wBones.get(wi);
-            if (wb.parentIndex() >= 0 && wb.parentIndex() < wBones.size() && wb.parentIndex() != wi) {
-                continue;
-            }
-            int pIdx = findMatchingPlayerHandBone(wb.name(), rightHand, playerExact, playerShort);
-            if (pIdx < 0) {
-                continue;
-            }
-            BitSet subtree = collectBoneSubtree(wBones, wi);
-            if (countSkinnedVertices(activeMeshes, subtree) > 0) {
-                matchedWorldRoot = wi;
-                matchedPlayerBone = pIdx;
-                break;
-            }
-        }
-
-        if (matchedWorldRoot < 0 || matchedPlayerBone < 0) {
-            return null;
-        }
-
-        // Strip player model's root scale factor and apply exact Source-to-meters * worldmodelScale * playerScale
-        Matrix4f playerHandMat = pWorld[matchedPlayerBone];
-        float targetScale = WeaponAnimPlaybackState.SOURCE_UNITS_TO_METERS
-                * weaponConfig.worldmodelScale()
-                * playerScale;
-        Matrix4f attachMat = buildRescaledBoneTransform(playerHandMat, targetScale);
-
-        int count = wBones.size();
-        Matrix4f[] worldOut = new Matrix4f[count];
-        byte[] state = new byte[count];
-        worldOut[matchedWorldRoot] = attachMat;
-        state[matchedWorldRoot] = 2;
-
-        for (int i = 0; i < count; i++) {
-            if (state[i] == 0) {
-                resolveWorldBindHierarchy(i, wBones, attachMat, worldOut, state);
-            }
-        }
-
-        Matrix4f[] skinning = new Matrix4f[count];
-        for (int i = 0; i < count; i++) {
-            skinning[i] = new Matrix4f(worldOut[i]).mul(wBones.get(i).poseToBone());
-        }
-        return new ModelPoseResult(skinning, worldOut, Map.of());
-    }
-
-    private static void resolveWorldBindHierarchy(
-            int idx,
-            List<SourceBone> bones,
-            Matrix4f rootAttach,
-            Matrix4f[] worldOut,
-            byte[] state
-    ) {
-        state[idx] = 1;
-        SourceBone bone = bones.get(idx);
-        Matrix4f local = new Matrix4f().translationRotate(
-                bone.restPos(),
-                new Quaternionf(bone.restQuat()).normalize()
-        );
-        int parent = bone.parentIndex();
-        if (parent >= 0 && parent < bones.size() && parent != idx && state[parent] != 1) {
-            if (state[parent] == 0) {
-                resolveWorldBindHierarchy(parent, bones, rootAttach, worldOut, state);
-            }
-            worldOut[idx] = new Matrix4f(worldOut[parent]).mul(local);
-        } else {
-            worldOut[idx] = new Matrix4f(rootAttach).mul(local);
-        }
-        state[idx] = 2;
-    }
-
-    private static Matrix4f buildRescaledBoneTransform(Matrix4f sourceMat, float uniformScale) {
-        Vector3f pos = sourceMat.getTranslation(new Vector3f());
-        Vector3f colX = new Vector3f(sourceMat.m00(), sourceMat.m01(), sourceMat.m02());
-        Vector3f colY = new Vector3f(sourceMat.m10(), sourceMat.m11(), sourceMat.m12());
-        Vector3f colZ = new Vector3f(sourceMat.m20(), sourceMat.m21(), sourceMat.m22());
-
-        float lx = colX.length();
-        float ly = colY.length();
-        float lz = colZ.length();
-        if (Float.isFinite(lx) && lx > 1.0e-6f) {
-            colX.div(lx);
-        } else {
-            colX.set(1.0f, 0.0f, 0.0f);
-        }
-        if (Float.isFinite(ly) && ly > 1.0e-6f) {
-            colY.div(ly);
-        } else {
-            colY.set(0.0f, 1.0f, 0.0f);
-        }
-        if (Float.isFinite(lz) && lz > 1.0e-6f) {
-            colZ.div(lz);
-        } else {
-            colZ.set(0.0f, 0.0f, 1.0f);
-        }
-
-        float s = Float.isFinite(uniformScale) && uniformScale > 0.0f
-                ? uniformScale
-                : WeaponAnimPlaybackState.SOURCE_UNITS_TO_METERS;
-        return new Matrix4f(
-                colX.x * s, colX.y * s, colX.z * s, 0.0f,
-                colY.x * s, colY.y * s, colY.z * s, 0.0f,
-                colZ.x * s, colZ.y * s, colZ.z * s, 0.0f,
-                pos.x, pos.y, pos.z, 1.0f
-        );
-    }
-
-    private static int findMatchingPlayerHandBone(
-            String worldBoneName,
-            boolean rightHand,
-            Map<String, Integer> playerExact,
-            Map<String, Integer> playerShort
-    ) {
-        String lower = worldBoneName.toLowerCase(Locale.ROOT);
-        if (!rightHand) {
-            // If a right-hand-authored w_ model (e.g. ValveBiped.Bip01_R_Hand) is held in the left hand,
-            // remap it to the player's matching left-hand bone.
-            String remapped = swapRightToLeftBoneName(lower);
-            if (!remapped.equals(lower)) {
-                Integer idx = playerExact.get(remapped);
-                if (idx != null) {
-                    return idx;
-                }
-                idx = playerShort.get(stripValveBipedPrefix(remapped));
-                if (idx != null) {
-                    return idx;
-                }
-            }
-        }
-        Integer idx = playerExact.get(lower);
-        if (idx != null) {
-            return idx;
-        }
-        idx = playerShort.get(stripValveBipedPrefix(lower));
-        return idx != null ? idx : -1;
-    }
-
-    private static String swapRightToLeftBoneName(String lower) {
-        if (lower.contains("_r_")) {
-            return lower.replace("_r_", "_l_");
-        }
-        if (lower.endsWith("_r")) {
-            return lower.substring(0, lower.length() - 2) + "_l";
-        }
-        if (lower.contains("right")) {
-            return lower.replace("right", "left");
-        }
-        return lower;
     }
 
     private static boolean hasMatchedHandOrForearm(
@@ -1166,61 +829,6 @@ public final class GModWeaponRenderer {
             }
         }
         return false;
-    }
-
-    private static BitSet collectBoneSubtree(List<SourceBone> bones, int rootIdx) {
-        BitSet bits = new BitSet();
-        if (rootIdx < 0 || rootIdx >= bones.size()) {
-            return bits;
-        }
-        bits.set(rootIdx);
-        boolean changed = true;
-        while (changed) {
-            changed = false;
-            for (int i = 0; i < bones.size(); i++) {
-                if (bits.get(i)) {
-                    continue;
-                }
-                int parent = bones.get(i).parentIndex();
-                if (parent >= 0 && parent < bones.size() && bits.get(parent)) {
-                    bits.set(i);
-                    changed = true;
-                }
-            }
-        }
-        return bits;
-    }
-
-    private static int countSkinnedVertices(List<SourceMesh> meshes, BitSet boneSet) {
-        int count = 0;
-        for (SourceMesh mesh : meshes) {
-            int vertCount = mesh.vertexCount();
-            int[] boneIds = mesh.boneIds();
-            float[] weights = mesh.boneWeights();
-            for (int v = 0; v < vertCount; v++) {
-                int base = v * 4;
-                if (base + 3 >= boneIds.length || base + 3 >= weights.length) {
-                    break;
-                }
-                float matchedW = 0.0f;
-                float totalW = 0.0f;
-                for (int k = 0; k < 4; k++) {
-                    float w = weights[base + k];
-                    if (w <= 0.0f) {
-                        continue;
-                    }
-                    totalW += w;
-                    int id = boneIds[base + k];
-                    if (id >= 0 && boneSet.get(id)) {
-                        matchedW += w;
-                    }
-                }
-                if (totalW > 0.0f && matchedW >= totalW * 0.45f) {
-                    count++;
-                }
-            }
-        }
-        return count;
     }
 
     public static ModelAppearanceConfig buildWeaponAppearance(String modelId, GModWeaponConfig config) {
@@ -1407,28 +1015,5 @@ public final class GModWeaponRenderer {
             }
         }
         return out;
-    }
-
-    private static int findPlayerHandBoneIndex(
-            LoadedSourceModel playerModel,
-            ModelPoseResult playerPose,
-            boolean rightHand
-    ) {
-        Matrix4f[] pWorld = playerPose.worldBoneMatrices();
-        List<SourceBone> pBones = playerModel.bones();
-        if (pWorld.length == 0 || pBones.isEmpty()) {
-            return -1;
-        }
-        Map<String, Integer> playerExact = new HashMap<>(pBones.size() * 2);
-        Map<String, Integer> playerShort = new HashMap<>(pBones.size() * 2);
-        for (int i = 0; i < pBones.size() && i < pWorld.length; i++) {
-            if (pWorld[i] == null) {
-                continue;
-            }
-            String lower = pBones.get(i).name().toLowerCase(Locale.ROOT);
-            playerExact.putIfAbsent(lower, i);
-            playerShort.putIfAbsent(stripValveBipedPrefix(lower), i);
-        }
-        return findMatchingPlayerHandBone("ValveBiped.Bip01_R_Hand", rightHand, playerExact, playerShort);
     }
 }

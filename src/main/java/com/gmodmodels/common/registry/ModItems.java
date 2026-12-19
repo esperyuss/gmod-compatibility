@@ -2,6 +2,8 @@ package com.gmodmodels.common.registry;
 
 import com.gmodmodels.GModModelsMod;
 import com.gmodmodels.common.item.GModGravityGunItem;
+import com.gmodmodels.common.item.GModModelEditorItem;
+import com.gmodmodels.common.item.GModNextbotSpawnerItem;
 import com.gmodmodels.common.item.GModToolgunItem;
 import com.gmodmodels.common.item.GModWeaponItem;
 import net.minecraft.world.item.Item;
@@ -24,6 +26,12 @@ public final class ModItems {
 
     public static final DeferredItem<GModWeaponItem> GMOD_WEAPON =
             ITEMS.register("gmod_weapon", () -> new GModWeaponItem(new Item.Properties().stacksTo(1)));
+
+    public static final DeferredItem<GModModelEditorItem> GMOD_MODEL_EDITOR =
+            ITEMS.register("gmod_model_editor", () -> new GModModelEditorItem(new Item.Properties().stacksTo(1)));
+
+    public static final DeferredItem<GModNextbotSpawnerItem> GMOD_NEXTBOT_SPAWNER =
+            ITEMS.register("gmod_nextbot_spawner", () -> new GModNextbotSpawnerItem(new Item.Properties().stacksTo(1)));
 
     private ModItems() {
     }

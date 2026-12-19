@@ -327,9 +327,9 @@ public final class FirstPersonWeaponArms {
             return null;
         }
 
-        // Anchor Spine4 / torso parents of solved clavicles/upperarms behind the solved shoulder so
-        // any shoulder vertices partially blended to Spine4 never pull toward camera origin (0,0,0).
-        anchorTorsoParentsBehindShoulders(pBones, pRight, pLeft, pBindPosCam, pBindRotCam, naturalScale, worldOut, resolvedScales);
+        // Anchor Spine4, Spine2, Spine1, Spine, Pelvis behind the solved shoulders so any shoulder/armpit
+        // vertices blended between UpperArm and torso bones never pull toward fallbackBasis near the camera.
+        anchorUnmatchedTorsoAncestors(pBones, includedBones, worldOut, resolvedScales, naturalScale);
 
         Matrix4f fallbackBasis = WeaponAnimPlaybackState.computeViewmodelBasis(safeVmScale);
         byte[] state = new byte[pCount];
@@ -709,7 +709,7 @@ public final class FirstPersonWeaponArms {
         return remaining;
     }
 
-    private static boolean isVertexDominatedBy(
+    static boolean isVertexDominatedBy(
             int vertIdx,
             int vertCount,
             int[] boneIds,
@@ -1315,32 +1315,190 @@ public final class FirstPersonWeaponArms {
         }
     }
 
-    private static void anchorTorsoParentsBehindShoulders(
+    /**
+     * Anchors unmatched torso and shoulder ancestors (clavicles, {@code Spine4}, {@code Spine2},
+     * {@code Spine1}, {@code Spine}, {@code Pelvis}) directly behind the solved first-person arm
+     * bones using the player's Source bind-pose offsets and the anchors' rotation and scale.
+     *
+     * <p>Also re-anchors a wildly displaced dummy torso bone (such as a zeroed {@code Bip01_Spine4}
+     * placeholder inside a weapon rig) when it sits far beyond the bind-pose shoulder distance from
+     * every matched arm bone.
+     */
+    public static void anchorUnmatchedTorsoAncestors(
             List<SourceBone> pBones,
-            PlayerArmChain pRight,
-            PlayerArmChain pLeft,
-            Vector3f[] pBindPosCam,
-            Quaternionf[] pBindRotCam,
-            float naturalScale,
-            Matrix4f[] outWorld,
-            float[] outScales
+            @Nullable BitSet includedArmBones,
+            Matrix4f[] worldOut,
+            @Nullable float[] resolvedScales,
+            float fallbackScale
     ) {
-        int anchorBone = pRight.clavicle() >= 0 ? pRight.clavicle()
-                : (pLeft.clavicle() >= 0 ? pLeft.clavicle()
-                : (pRight.upperArm() >= 0 ? pRight.upperArm() : pLeft.upperArm()));
-        if (anchorBone < 0 || outWorld[anchorBone] == null) {
+        if (pBones == null || pBones.isEmpty() || worldOut == null || worldOut.length < pBones.size()) {
             return;
         }
-        int spine = pBones.get(anchorBone).parentIndex();
-        if (spine < 0 || spine >= pBones.size() || outWorld[spine] != null) {
+        int pCount = pBones.size();
+        float safeFallbackScale = Float.isFinite(fallbackScale) && fallbackScale > MIN_SCALE
+                ? fallbackScale : WeaponAnimPlaybackState.SOURCE_UNITS_TO_METERS;
+
+        Matrix4f[] bindSrc = solveSourceBindWorld(pBones);
+        Vector3f[] bindPos = new Vector3f[pCount];
+        Quaternionf[] bindRot = new Quaternionf[pCount];
+        for (int i = 0; i < pCount; i++) {
+            bindPos[i] = bindSrc[i].getTranslation(new Vector3f());
+            bindRot[i] = extractUnitRotation(bindSrc[i]);
+        }
+
+        // Collect root bones of the included arm subset(s) (e.g. R_UpperArm, L_UpperArm).
+        List<Integer> armRoots = new ArrayList<>(4);
+        for (int i = 0; i < pCount; i++) {
+            if (worldOut[i] == null || !isFiniteMatrixTranslation(worldOut[i])) {
+                continue;
+            }
+            if (includedArmBones != null && includedArmBones.get(i)) {
+                int parent = pBones.get(i).parentIndex();
+                if (parent < 0 || parent >= pCount || !includedArmBones.get(parent)
+                        || worldOut[parent] == null || !isFiniteMatrixTranslation(worldOut[parent])) {
+                    armRoots.add(i);
+                }
+            }
+        }
+        if (armRoots.isEmpty()) {
             return;
         }
-        float scale = outScales[anchorBone] > MIN_SCALE ? outScales[anchorBone] : naturalScale;
-        Vector3f childPos = outWorld[anchorBone].getTranslation(new Vector3f());
-        Vector3f bindOffset = new Vector3f(pBindPosCam[anchorBone]).sub(pBindPosCam[spine]).mul(scale);
-        Vector3f spinePos = new Vector3f(childPos).sub(bindOffset);
-        outWorld[spine] = new Matrix4f().translationRotateScale(spinePos, pBindRotCam[spine], scale);
-        outScales[spine] = scale;
+
+        // Promote each arm root up through valid already-solved ancestors (e.g. Clavicle, Spine4),
+        // stopping before any wildly displaced dummy bone (e.g. zeroed Spine4 in some weapon rigs).
+        Set<Integer> effectiveAnchors = new HashSet<>();
+        BitSet validSolvedParents = new BitSet(pCount);
+        BitSet suspectedDummyParents = new BitSet(pCount);
+        for (int root : armRoots) {
+            int cur = root;
+            BitSet visited = new BitSet(pCount);
+            visited.set(cur);
+            while (true) {
+                int parent = pBones.get(cur).parentIndex();
+                if (parent < 0 || parent >= pCount || visited.get(parent)) {
+                    break;
+                }
+                Matrix4f parentMat = worldOut[parent];
+                if (parentMat == null || !isFiniteMatrixTranslation(parentMat)) {
+                    break;
+                }
+                float curScale = resolvedScaleOf(cur, worldOut, resolvedScales, safeFallbackScale);
+                float expectedDist = bindPos[cur].distance(bindPos[parent]) * curScale;
+                float actualDist = worldOut[cur].getTranslation(new Vector3f())
+                        .distance(parentMat.getTranslation(new Vector3f()));
+                if (expectedDist > 1.0e-4f && actualDist > Math.max(0.25f, expectedDist * 3.0f)) {
+                    suspectedDummyParents.set(parent);
+                    break;
+                }
+                validSolvedParents.set(parent);
+                visited.set(parent);
+                cur = parent;
+            }
+            effectiveAnchors.add(cur);
+        }
+
+        // Re-anchor a suspected dummy parent only if no arm root validated it.
+        suspectedDummyParents.andNot(validSolvedParents);
+        if (includedArmBones != null) {
+            suspectedDummyParents.andNot(includedArmBones);
+        }
+
+        // Accumulate implied (position, qDelta, scale) for every unmatched (or dummy) ancestor.
+        Vector3f[] posSum = new Vector3f[pCount];
+        Quaternionf[] quatRef = new Quaternionf[pCount];
+        Quaternionf[] quatSum = new Quaternionf[pCount];
+        float[] scaleSum = new float[pCount];
+        int[] counts = new int[pCount];
+
+        for (int anchor : effectiveAnchors) {
+            Matrix4f anchorMat = worldOut[anchor];
+            Vector3f anchorPos = anchorMat.getTranslation(new Vector3f());
+            float anchorScale = resolvedScaleOf(anchor, worldOut, resolvedScales, safeFallbackScale);
+            Quaternionf qDelta = extractUnitRotation(anchorMat)
+                    .mul(new Quaternionf(bindRot[anchor]).conjugate())
+                    .normalize();
+
+            BitSet visited = new BitSet(pCount);
+            visited.set(anchor);
+            int parent = pBones.get(anchor).parentIndex();
+            while (parent >= 0 && parent < pCount && !visited.get(parent)) {
+                visited.set(parent);
+                boolean needsAnchor = worldOut[parent] == null
+                        || !isFiniteMatrixTranslation(worldOut[parent])
+                        || suspectedDummyParents.get(parent);
+                if (needsAnchor) {
+                    Vector3f bindOffset = new Vector3f(bindPos[anchor]).sub(bindPos[parent]).mul(anchorScale);
+                    Vector3f impliedPos = new Vector3f(anchorPos).sub(qDelta.transform(bindOffset));
+                    if (counts[parent] == 0) {
+                        posSum[parent] = impliedPos;
+                        quatRef[parent] = new Quaternionf(qDelta);
+                        quatSum[parent] = new Quaternionf(qDelta);
+                        scaleSum[parent] = anchorScale;
+                    } else {
+                        posSum[parent].add(impliedPos);
+                        Quaternionf aligned = new Quaternionf(qDelta);
+                        if (quatRef[parent].dot(aligned) < 0.0f) {
+                            aligned.x = -aligned.x;
+                            aligned.y = -aligned.y;
+                            aligned.z = -aligned.z;
+                            aligned.w = -aligned.w;
+                        }
+                        quatSum[parent].x += aligned.x;
+                        quatSum[parent].y += aligned.y;
+                        quatSum[parent].z += aligned.z;
+                        quatSum[parent].w += aligned.w;
+                        scaleSum[parent] += anchorScale;
+                    }
+                    counts[parent]++;
+                }
+                parent = pBones.get(parent).parentIndex();
+            }
+        }
+
+        for (int i = 0; i < pCount; i++) {
+            int c = counts[i];
+            if (c <= 0) {
+                continue;
+            }
+            Vector3f finalPos = posSum[i].div(c);
+            float finalScale = scaleSum[i] / c;
+            Quaternionf avgDelta = safeNormalize(quatSum[i]);
+            Quaternionf finalRot = new Quaternionf(avgDelta).mul(bindRot[i]).normalize();
+            worldOut[i] = new Matrix4f().translationRotateScale(finalPos, finalRot, finalScale);
+            if (resolvedScales != null && i < resolvedScales.length) {
+                resolvedScales[i] = finalScale;
+            }
+        }
+    }
+
+    private static boolean isFiniteMatrixTranslation(Matrix4f mat) {
+        return Float.isFinite(mat.m30()) && Float.isFinite(mat.m31()) && Float.isFinite(mat.m32());
+    }
+
+    private static float resolvedScaleOf(
+            int boneIdx,
+            Matrix4f[] worldOut,
+            @Nullable float[] resolvedScales,
+            float fallbackScale
+    ) {
+        if (resolvedScales != null && boneIdx >= 0 && boneIdx < resolvedScales.length) {
+            float s = resolvedScales[boneIdx];
+            if (Float.isFinite(s) && s > MIN_SCALE) {
+                return s;
+            }
+        }
+        return extractUniformScale(worldOut[boneIdx], fallbackScale);
+    }
+
+    private static float extractUniformScale(@Nullable Matrix4f mat, float fallbackScale) {
+        if (mat == null) {
+            return fallbackScale;
+        }
+        float l0 = (float) Math.sqrt(mat.m00() * mat.m00() + mat.m01() * mat.m01() + mat.m02() * mat.m02());
+        float l1 = (float) Math.sqrt(mat.m10() * mat.m10() + mat.m11() * mat.m11() + mat.m12() * mat.m12());
+        float l2 = (float) Math.sqrt(mat.m20() * mat.m20() + mat.m21() * mat.m21() + mat.m22() * mat.m22());
+        float avg = (l0 + l1 + l2) / 3.0f;
+        return Float.isFinite(avg) && avg > MIN_SCALE ? avg : fallbackScale;
     }
 
     private static void resolveRemainingBone(

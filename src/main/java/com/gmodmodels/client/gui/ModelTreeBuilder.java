@@ -43,8 +43,14 @@ public final class ModelTreeBuilder {
             String displayName,
             String groupKey,
             @Nullable SourceModelDescriptor modelDescriptor,
-            @Nullable EmoteDefinition emoteDefinition
+            @Nullable EmoteDefinition emoteDefinition,
+            boolean hiddenInBrowser
     ) {
+        public CatalogItem(EntryKind kind, String id, String displayName, String groupKey,
+                           SourceModelDescriptor modelDescriptor, EmoteDefinition emoteDefinition) {
+            this(kind, id, displayName, groupKey, modelDescriptor, emoteDefinition, false);
+        }
+
         public CatalogItem {
             kind = kind != null ? kind : EntryKind.MODEL;
             id = id != null ? id : "";
@@ -228,14 +234,26 @@ public final class ModelTreeBuilder {
         String normPath = mdlVirtualPath != null
                 ? mdlVirtualPath.replace('\\', '/').toLowerCase(Locale.ROOT)
                 : "";
+        String candidate = !normPath.isEmpty()
+                ? normPath
+                : desc.modelId().replace('\\', '/').toLowerCase(Locale.ROOT);
+        int slash = candidate.lastIndexOf('/');
+        String file = slash >= 0 ? candidate.substring(slash + 1) : candidate;
+
+        // Playermodels, first-person view-arms (even inside models/weapons/), and ActMod emote props
+        // must never be auto-categorized as weapons. Only an explicit manual category override wins.
+        if (hasSavedWeaponSettings) {
+            return EntryKind.WEAPON;
+        }
+        boolean explicitPlayermodelOrArms = isPlayermodelOrArmsPath(normPath, file);
+        if (explicitPlayermodelOrArms) {
+            return EntryKind.MODEL;
+        }
         if (!normPath.isEmpty()
                 && (normPath.startsWith("models/weapons/")
                 || normPath.startsWith("models/swep/")
                 || normPath.contains("/weapons/")
                 || normPath.startsWith("weapons/"))) {
-            return EntryKind.WEAPON;
-        }
-        if (hasSavedWeaponSettings) {
             return EntryKind.WEAPON;
         }
         boolean explicitUtilityProp = normPath.startsWith("models/bullets/")
@@ -246,21 +264,13 @@ public final class ModelTreeBuilder {
         if (hasWeaponLuaHint && !explicitUtilityProp) {
             return EntryKind.WEAPON;
         }
-        boolean explicitPlayermodelPath = normPath.startsWith("models/player/")
-                || normPath.contains("/players/")
-                || normPath.contains("/playermodel");
-        if (!explicitPlayermodelPath
-                && !explicitUtilityProp
+        if (!explicitUtilityProp
                 && gmaHeader != null
                 && "weapon".equalsIgnoreCase(gmaHeader.addonType())) {
             return EntryKind.WEAPON;
         }
-        if (!desc.builtin() && !explicitPlayermodelPath) {
-            String candidate = !normPath.isEmpty() ? normPath : desc.modelId().replace('\\', '/').toLowerCase(Locale.ROOT);
-            int slash = candidate.lastIndexOf('/');
-            String file = slash >= 0 ? candidate.substring(slash + 1) : candidate;
-            if ((file.startsWith("v_") || file.startsWith("w_") || (file.startsWith("c_")
-                    && !file.startsWith("c_arms") && !file.startsWith("c_hands")))
+        if (!desc.builtin()) {
+            if ((file.startsWith("v_") || file.startsWith("w_") || file.startsWith("c_"))
                     && WEAPON_FILE_KEYWORD.matcher(file).find()) {
                 return EntryKind.WEAPON;
             }
@@ -269,8 +279,49 @@ public final class ModelTreeBuilder {
     }
 
     /**
+     * Returns {@code true} for playermodel, first-person view-arms, and ActMod emote prop paths
+     * that frequently live inside {@code models/weapons/} or alongside helper Lua scripts.
+     */
+    public static boolean isPlayermodelOrArmsPath(String normPath, String fileName) {
+        return normPath.startsWith("models/player/")
+                || normPath.contains("/players/")
+                || normPath.contains("/playermodel")
+                || normPath.startsWith("models/actmod/")
+                || normPath.contains("/actmod/")
+                || fileName.contains("c_arms")
+                || fileName.contains("c_hands")
+                || fileName.endsWith("_arms.mdl")
+                || fileName.endsWith("_hands.mdl")
+                || fileName.endsWith("_arm.mdl")
+                || fileName.endsWith("_player.mdl")
+                || fileName.endsWith("_playervarms.mdl")
+                || fileName.endsWith("_pm.mdl");
+    }
+
+    /**
+     * Returns {@code true} when a Lua file under {@code lua/weapons/} represents an actual equippable
+     * SWEP rather than a Toolgun STool, ActMod emote selector, or TFA base script.
+     */
+    public static boolean isWeaponSwepLuaPath(@Nullable String luaPath) {
+        if (luaPath == null || luaPath.isBlank()) {
+            return false;
+        }
+        String norm = luaPath.replace('\\', '/').toLowerCase(Locale.ROOT);
+        if (!norm.startsWith("lua/weapons/")) {
+            return false;
+        }
+        String rel = norm.substring("lua/weapons/".length());
+        if (rel.startsWith("gmod_tool/") || rel.startsWith("aact_") || rel.contains("actmod")) {
+            return false;
+        }
+        int slash = rel.indexOf('/');
+        String stem = slash > 0 ? rel.substring(0, slash) : rel;
+        return !(stem.startsWith("tfa_") && stem.contains("base"));
+    }
+
+    /**
      * Classifies all models from {@code manager} plus {@code emotes} into a unified catalog list
-     * using cached per-mount path scans (no mesh/VVD loading).
+     * using cached per-mount path scans. Only possible duplicates need geometry comparisons.
      */
     public static List<CatalogItem> buildCatalogItems(
             @Nullable ISourceModelManager manager,
@@ -294,24 +345,27 @@ public final class ModelTreeBuilder {
                     SourceVfs.Mount mount = vfs.findMountForPath(desc.modelId());
                     if (mount != null) {
                         hasWeaponLua = mountHasWeaponLuaCache.computeIfAbsent(mount,
-                                m -> !m.listPathsWithSuffix(".lua").isEmpty()
-                                        && m.listPathsWithSuffix(".lua").stream().anyMatch(p -> {
-                                            if (!p.startsWith("lua/weapons/")) {
-                                                return false;
-                                            }
-                                            String rel = p.substring("lua/weapons/".length()).toLowerCase(Locale.ROOT);
-                                            int slash = rel.indexOf('/');
-                                            String stem = slash > 0 ? rel.substring(0, slash) : rel;
-                                            return !(stem.startsWith("tfa_") && stem.contains("base"));
-                                        }));
+                                m -> {
+                                    List<String> luaPaths = m.listPathsWithSuffix(".lua");
+                                    return !luaPaths.isEmpty() && luaPaths.stream().anyMatch(ModelTreeBuilder::isWeaponSwepLuaPath);
+                                });
                     }
                 }
-                boolean hasSavedWeapon = weaponStore.has(desc.modelId());
-                EntryKind kind = classifyDescriptorKind(desc, mdlPath, gmaHeader, hasWeaponLua, hasSavedWeapon);
+                boolean hasManualWeaponOverride = weaponStore.hasManualCategory(desc.modelId());
+                EntryKind kind = classifyDescriptorKind(desc, mdlPath, gmaHeader, hasWeaponLua, hasManualWeaponOverride);
                 String origin = groupKeyFor(desc);
                 String name = desc.displayName().isBlank() ? desc.modelId() : desc.displayName();
                 out.add(new CatalogItem(kind, desc.modelId(), name, origin, desc, null));
             }
+        }
+
+        if (vfs != null) {
+            Set<String> hidden = ModelVariantFilter.hiddenModels(vfs, out);
+            // Keep the original descriptor available for saved custom folders and active selections.
+            out.replaceAll(item -> hidden.contains(item.id())
+                    ? new CatalogItem(item.kind(), item.id(), item.displayName(), item.groupKey(),
+                            item.modelDescriptor(), item.emoteDefinition(), true)
+                    : item);
         }
 
         if (emotes != null) {
@@ -466,7 +520,7 @@ public final class ModelTreeBuilder {
     ) {
         Map<String, List<SourceModelDescriptor>> grouped = new LinkedHashMap<>();
         for (CatalogItem item : catalogItems) {
-            if (item == null || item.kind() != sectionKind || item.modelDescriptor() == null) {
+            if (item == null || item.hiddenInBrowser() || item.kind() != sectionKind || item.modelDescriptor() == null) {
                 continue;
             }
             SourceModelDescriptor desc = item.modelDescriptor();

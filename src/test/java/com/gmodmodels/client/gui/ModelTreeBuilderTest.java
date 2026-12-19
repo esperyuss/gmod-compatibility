@@ -197,4 +197,48 @@ class ModelTreeBuilderTest {
         assertFalse(emoteOnlyRows.stream().anyMatch(r -> r instanceof ModelTreeBuilder.WeaponRow));
         assertTrue(emoteOnlyRows.stream().anyMatch(r -> r instanceof ModelTreeBuilder.EmoteRow));
     }
+
+    @Test
+    void excludesPlayermodelsViewArmsToolgunStoolsAndActModFromWeapons() {
+        SourceModelDescriptor nikoArms = new SourceModelDescriptor("niko/c_arms_niko", "Niko Arms", "Niko", false);
+        SourceModelDescriptor skelArms = new SourceModelDescriptor("skel/skeleton_minecraft_c_arms_citizen", "Skel Arms", "Skeleton", false);
+        SourceModelDescriptor puroArm = new SourceModelDescriptor("puro/puro_arm", "Puro Arm", "Puro", false);
+        SourceModelDescriptor fnafPm = new SourceModelDescriptor("fnaf/freddy_player", "Freddy", "FNAF", false);
+        SourceModelDescriptor fnafArms = new SourceModelDescriptor("fnaf/freddy_playervarms", "Freddy Arms", "FNAF", false);
+        SourceModelDescriptor actProp = new SourceModelDescriptor("actmod/guitar_metal", "Guitar", "ActMod", false);
+        SourceModelDescriptor realKnife = new SourceModelDescriptor("knife/c_crowbar", "Knife", "CafeRev", false);
+        SourceModelDescriptor kfcBucket = new SourceModelDescriptor("kfc/kfcbucket", "KFC Bucket", "KFC", false);
+        SourceModelDescriptor dryBones = new SourceModelDescriptor("drybones/dry_bones", "Dry Bones", "Dry Bones", false);
+
+        SourceVfs.GmaHeaderInfo weaponGma = new SourceVfs.GmaHeaderInfo("Test", "", "Author", 1, "weapon", List.of());
+
+        assertEquals(EntryKind.MODEL, ModelTreeBuilder.classifyDescriptorKind(
+                nikoArms, "models/weapons/c_arms_niko.mdl", weaponGma, true, false));
+        assertEquals(EntryKind.MODEL, ModelTreeBuilder.classifyDescriptorKind(
+                skelArms, "models/weapons/skeleton_minecraft_c_arms_citizen.mdl", null, false, false));
+        assertEquals(EntryKind.MODEL, ModelTreeBuilder.classifyDescriptorKind(
+                puroArm, "models/remodel/puroviewmodel/puro_arm.mdl", null, false, false));
+        assertEquals(EntryKind.MODEL, ModelTreeBuilder.classifyDescriptorKind(
+                fnafPm, "models/i6nis/freddy_player.mdl", null, false, false));
+        assertEquals(EntryKind.MODEL, ModelTreeBuilder.classifyDescriptorKind(
+                fnafArms, "models/i6nis/freddy_playervarms.mdl", null, false, false));
+        assertEquals(EntryKind.MODEL, ModelTreeBuilder.classifyDescriptorKind(
+                actProp, "models/actmod/guitar_metal.mdl", null, true, false));
+
+        // Real weapons and explicit manual overrides still stay WEAPON
+        assertEquals(EntryKind.WEAPON, ModelTreeBuilder.classifyDescriptorKind(
+                realKnife, "models/weapons/c_crowbar.mdl", weaponGma, false, false));
+        assertEquals(EntryKind.WEAPON, ModelTreeBuilder.classifyDescriptorKind(
+                kfcBucket, "models/fr3ddy45/kfcbucket.mdl", null, true, false));
+        assertEquals(EntryKind.WEAPON, ModelTreeBuilder.classifyDescriptorKind(
+                dryBones, "models/a_thing/supermario/dry_bones.mdl", null, false, true));
+
+        // Non-weapon Lua scripts under lua/weapons/ must be rejected
+        assertFalse(ModelTreeBuilder.isWeaponSwepLuaPath("lua/weapons/gmod_tool/stools/joint.lua"));
+        assertFalse(ModelTreeBuilder.isWeaponSwepLuaPath("lua/weapons/aact_weapact.lua"));
+        assertFalse(ModelTreeBuilder.isWeaponSwepLuaPath("lua/weapons/tfa_custom_meleebase/shared.lua"));
+        assertTrue(ModelTreeBuilder.isWeaponSwepLuaPath("lua/weapons/weapon_cat.lua"));
+        assertTrue(ModelTreeBuilder.isWeaponSwepLuaPath("lua/weapons/weapon_chicken_bucket/shared.lua"));
+        assertTrue(ModelTreeBuilder.isWeaponSwepLuaPath("lua/weapons/mg_base/shared.lua"));
+    }
 }

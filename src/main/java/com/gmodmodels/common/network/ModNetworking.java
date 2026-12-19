@@ -7,10 +7,14 @@ import com.gmodmodels.api.WeaponAnimSlot;
 import com.gmodmodels.client.api.GModClientBridgeRegistry;
 import com.gmodmodels.client.api.IGModClientBridge;
 import com.gmodmodels.common.entity.GModFigureEntity;
+import com.gmodmodels.common.entity.GModNextbotEntity;
 import com.gmodmodels.common.gravity.GravityBeamTracker;
 import com.gmodmodels.common.gravity.GravityGunManager;
 import com.gmodmodels.common.item.GModGravityGunItem;
 import com.gmodmodels.common.item.GModWeaponItem;
+import com.gmodmodels.common.nextbot.NextbotCatalog;
+import com.gmodmodels.common.nextbot.NextbotConfig;
+import com.gmodmodels.common.nextbot.NextbotDefinition;
 import com.gmodmodels.common.physics.PhysicsShapeProfile;
 import com.gmodmodels.common.ragdoll.MobRagdollManager;
 import com.gmodmodels.common.registry.ModAttachments;
@@ -19,18 +23,25 @@ import com.gmodmodels.common.weapon.GModWeaponCombatEvents;
 import com.gmodmodels.config.ModelRotationStore;
 import com.gmodmodels.config.WeaponSettingsStore;
 import io.netty.handler.codec.DecoderException;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.UUIDUtil;
+import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.chat.Component;
 import net.minecraft.network.codec.ByteBufCodecs;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.Pose;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.phys.BlockHitResult;
@@ -45,8 +56,10 @@ import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 import net.neoforged.neoforge.network.registration.PayloadRegistrar;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -62,6 +75,7 @@ public final class ModNetworking {
     private static final double MAX_EDIT_DISTANCE_SQR = 32.0 * 32.0;
     private static final long RECENT_WEAPON_ONESHOT_WINDOW_MS = 1_200L;
     private static final int MAX_EMOTE_ID_LENGTH = 128;
+    private static final int MAX_DUPLICATE_RINGS = 64;
 
     /**
      * Lightweight server-side record of each player's last per-hand weapon animation state
@@ -129,9 +143,45 @@ public final class ModNetworking {
         );
 
         registrar.playToServer(
+                ConfigureFigurePayload.TYPE,
+                ConfigureFigurePayload.STREAM_CODEC,
+                ModNetworking::handleConfigureFigure
+        );
+
+        registrar.playToServer(
+                DuplicateFigurePayload.TYPE,
+                DuplicateFigurePayload.STREAM_CODEC,
+                ModNetworking::handleDuplicateFigure
+        );
+
+        registrar.playToServer(
+                SyncAllFiguresEmotePayload.TYPE,
+                SyncAllFiguresEmotePayload.STREAM_CODEC,
+                ModNetworking::handleSyncAllFiguresEmote
+        );
+
+        registrar.playToServer(
                 DeleteFigurePayload.TYPE,
                 DeleteFigurePayload.STREAM_CODEC,
                 ModNetworking::handleDeleteFigure
+        );
+
+        registrar.playToServer(
+                ConfigureNextbotPayload.TYPE,
+                ConfigureNextbotPayload.STREAM_CODEC,
+                ModNetworking::handleConfigureNextbot
+        );
+
+        registrar.playToServer(
+                SpawnNextbotPayload.TYPE,
+                SpawnNextbotPayload.STREAM_CODEC,
+                ModNetworking::handleSpawnNextbot
+        );
+
+        registrar.playToServer(
+                DeleteNextbotPayload.TYPE,
+                DeleteNextbotPayload.STREAM_CODEC,
+                ModNetworking::handleDeleteNextbot
         );
 
         registrar.playToServer(
@@ -257,6 +307,165 @@ public final class ModNetworking {
                 player,
                 new SyncModelRotationS2CPayload(modelId, ModelAppearanceConfig.wrapYawOffset(yawOffsetDeg))
         );
+    }
+
+    /**
+     * Sends a full figure configuration update (appearance, optional yaw, emote playback state,
+     * physics, and ragdoll action) from the Figure Editor screen to the server.
+     */
+    public static void sendConfigureFigure(
+            int entityId,
+            ModelAppearanceConfig config,
+            float yaw,
+            boolean applyYaw,
+            String emoteId,
+            boolean emoteLoop,
+            float emoteSpeed,
+            boolean restartEmote,
+            boolean physicsActive,
+            byte ragdollAction
+    ) {
+        PacketDistributor.sendToServer(new ConfigureFigurePayload(
+                entityId,
+                config != null ? config : ModelAppearanceConfig.DEFAULT,
+                yaw,
+                applyYaw,
+                emoteId,
+                emoteLoop,
+                emoteSpeed,
+                restartEmote,
+                physicsActive,
+                ragdollAction
+        ));
+    }
+
+    /**
+     * Requests the server to spawn a duplicate {@link GModFigureEntity} beside {@code sourceEntityId}
+     * carrying the exact editor configuration (appearance, yaw, emote state, physics, and ragdoll).
+     */
+    public static void sendDuplicateFigure(
+            int sourceEntityId,
+            ModelAppearanceConfig config,
+            float yaw,
+            String emoteId,
+            boolean emoteLoop,
+            float emoteSpeed,
+            boolean physicsActive,
+            boolean ragdolled
+    ) {
+        PacketDistributor.sendToServer(new DuplicateFigurePayload(
+                sourceEntityId,
+                config != null ? config : ModelAppearanceConfig.DEFAULT,
+                yaw,
+                emoteId,
+                emoteLoop,
+                emoteSpeed,
+                physicsActive,
+                ragdolled
+        ));
+    }
+
+    /**
+     * Requests the server to apply the given emote state in synchronized lockstep across all
+     * loaded {@link GModFigureEntity} instances in the level.
+     */
+    public static void sendSyncAllFiguresEmote(
+            int sourceEntityId,
+            String emoteId,
+            boolean emoteLoop,
+            float emoteSpeed,
+            boolean restartEmote
+    ) {
+        PacketDistributor.sendToServer(new SyncAllFiguresEmotePayload(
+                sourceEntityId,
+                emoteId,
+                emoteLoop,
+                emoteSpeed,
+                restartEmote
+        ));
+    }
+
+    /**
+     * Sends an updated {@link NextbotConfig} for a spawned {@link GModNextbotEntity} to the server.
+     */
+    public static void sendConfigureNextbot(int entityId, NextbotConfig config) {
+        NextbotConfig safe = (config != null ? config : NextbotConfig.DEFAULT).sanitized();
+        PacketDistributor.sendToServer(new ConfigureNextbotPayload(entityId, safe));
+    }
+
+    /**
+     * Requests the server to spawn a {@link GModNextbotEntity} at world position {@code (x, y, z)}.
+     */
+    public static void sendSpawnNextbot(String nextbotId, double x, double y, double z) {
+        PacketDistributor.sendToServer(new SpawnNextbotPayload(NextbotConfig.sanitizeId(nextbotId), x, y, z));
+    }
+
+    /**
+     * Requests the server to delete a spawned {@link GModNextbotEntity}.
+     */
+    public static void sendDeleteNextbot(int entityId) {
+        PacketDistributor.sendToServer(new DeleteNextbotPayload(entityId));
+    }
+
+    /**
+     * Spawns a {@link GModNextbotEntity} at {@code (x, y, z)} using defaults from {@link NextbotCatalog}
+     * (still allowing spawning by explicit ID when a dedicated server does not mount the addon).
+     */
+    public static @Nullable GModNextbotEntity spawnNextbotAt(
+            ServerLevel level,
+            @Nullable ServerPlayer owner,
+            @Nullable String nextbotId,
+            double x,
+            double y,
+            double z
+    ) {
+        if (level == null || !Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) {
+            return null;
+        }
+        String resolvedId = NextbotConfig.sanitizeId(nextbotId);
+        if (resolvedId.isEmpty()) {
+            List<NextbotDefinition> loaded = NextbotCatalog.getInstance().listAll();
+            if (!loaded.isEmpty()) {
+                resolvedId = loaded.get(0).id();
+            }
+        }
+        if (resolvedId.isEmpty()) {
+            if (owner != null) {
+                owner.displayClientMessage(Component.translatable("message.gmodmodels.nextbot.none_loaded"), true);
+            }
+            return null;
+        }
+        NextbotDefinition def = NextbotCatalog.getInstance().findById(resolvedId);
+        NextbotConfig baseCfg = NextbotConfig.defaultFor(def);
+        NextbotConfig cfg = new NextbotConfig(
+                resolvedId,
+                baseCfg.chaseEnabled(),
+                baseCfg.speed(),
+                baseCfg.scale(),
+                baseCfg.chaseRange(),
+                baseCfg.attackEnabled(),
+                baseCfg.attackDamage(),
+                baseCfg.canJump(),
+                baseCfg.jumpPower(),
+                baseCfg.soundEnabled(),
+                baseCfg.soundVolume(),
+                baseCfg.soundRange()
+        ).sanitized();
+
+        GModNextbotEntity nextbot = new GModNextbotEntity(ModEntities.GMOD_NEXTBOT.get(), level);
+        nextbot.setNextbotConfig(cfg);
+        nextbot.setPos(x, y, z);
+        if (owner != null) {
+            nextbot.setYRot(GModFigureEntity.computeYawFacingPlayer(x, z, owner));
+            nextbot.setOwnerUuid(owner.getUUID());
+        }
+        level.addFreshEntity(nextbot);
+        level.playSound(null, x, y, z, SoundEvents.AMETHYST_BLOCK_PLACE, SoundSource.PLAYERS, 0.85f, 0.72f);
+        if (owner != null) {
+            String label = (def != null && !def.displayName().isBlank()) ? def.displayName() : resolvedId;
+            owner.displayClientMessage(Component.translatable("message.gmodmodels.nextbot.spawned", label), true);
+        }
+        return nextbot;
     }
 
     /**
@@ -624,6 +833,341 @@ public final class ModNetworking {
         });
     }
 
+    private static void handleConfigureFigure(ConfigureFigurePayload payload, IPayloadContext context) {
+        context.enqueueWork(() -> {
+            if (!(context.player() instanceof ServerPlayer serverPlayer)) {
+                return;
+            }
+            Entity target = serverPlayer.serverLevel().getEntity(payload.entityId());
+            if (target instanceof GModFigureEntity figure
+                    && !figure.isRemoved()
+                    && figure.distanceToSqr(serverPlayer) <= MAX_EDIT_DISTANCE_SQR) {
+                ModelAppearanceConfig config = payload.config() != null
+                        ? payload.config()
+                        : ModelAppearanceConfig.DEFAULT;
+                figure.setAppearance(config);
+                if (payload.applyYaw()) {
+                    figure.setModelYaw(payload.yaw());
+                }
+                if (config.frozen()) {
+                    figure.stopMotion();
+                    figure.setPhysicsActive(false);
+                } else {
+                    figure.setPhysicsActive(payload.physicsActive());
+                }
+                figure.setEmoteState(
+                        payload.emoteId(),
+                        payload.emoteLoop(),
+                        payload.emoteSpeed(),
+                        payload.restartEmote()
+                );
+                if (payload.ragdollAction() == 1) {
+                    figure.setRagdollFromEditor(true);
+                } else if (payload.ragdollAction() == -1) {
+                    figure.setRagdollFromEditor(false);
+                }
+                if (config.isActive()) {
+                    ModAttachments.setPlayerModelRotation(serverPlayer, config.modelId(), config.yawOffsetDeg());
+                }
+            }
+        });
+    }
+
+    /**
+     * Computes ordered horizontal {@code (dx, dz)} placement candidates across rings {@code 1..3}
+     * beside {@code source} from the viewer's perspective.
+     */
+    public static List<double[]> computeDuplicateOffsets(
+            double sourceX,
+            double sourceZ,
+            double playerX,
+            double playerZ,
+            float spacing
+    ) {
+        return computeDuplicateOffsets(sourceX, sourceZ, playerX, playerZ, spacing, 3);
+    }
+
+    /**
+     * Computes ordered horizontal {@code (dx, dz)} placement candidates across rings {@code 1..maxRings}
+     * beside {@code source} from the viewer's perspective.
+     */
+    public static List<double[]> computeDuplicateOffsets(
+            double sourceX,
+            double sourceZ,
+            double playerX,
+            double playerZ,
+            float spacing,
+            int maxRings
+    ) {
+        if (maxRings <= 0) {
+            return List.of();
+        }
+        List<double[]> all = new ArrayList<>();
+        for (int ring = 1; ring <= maxRings; ring++) {
+            all.addAll(computeDuplicateRingOffsets(sourceX, sourceZ, playerX, playerZ, spacing, ring));
+        }
+        return all;
+    }
+
+    /**
+     * Computes all {@code 8 * ring} ordered horizontal {@code (dx, dz)} grid slots on Chebyshev
+     * {@code ring} around {@code source} from the viewer's perspective (side wings center-outward,
+     * then back row center-outward, then front row center-outward).
+     */
+    public static List<double[]> computeDuplicateRingOffsets(
+            double sourceX,
+            double sourceZ,
+            double playerX,
+            double playerZ,
+            float spacing,
+            int ring
+    ) {
+        if (ring <= 0) {
+            return List.of();
+        }
+        double fx = sourceX - playerX;
+        double fz = sourceZ - playerZ;
+        double lenSq = fx * fx + fz * fz;
+        if (!Double.isFinite(lenSq) || lenSq < 1.0e-6) {
+            fx = 0.0;
+            fz = 1.0;
+        } else {
+            double len = Math.sqrt(lenSq);
+            fx /= len;
+            fz /= len;
+        }
+        double rx = -fz;
+        double rz = fx;
+        double s = Math.max(0.75, Float.isFinite(spacing) ? spacing : 1.0f);
+
+        List<double[]> offsets = new ArrayList<>(8 * ring);
+
+        // 1. Side wings (col = +ring, then col = -ring) expanding symmetrically from center row
+        offsets.add(new double[]{(rx * ring) * s, (rz * ring) * s});
+        offsets.add(new double[]{(-rx * ring) * s, (-rz * ring) * s});
+        for (int d = 1; d < ring; d++) {
+            offsets.add(new double[]{(rx * ring + fx * d) * s, (rz * ring + fz * d) * s});
+            offsets.add(new double[]{(-rx * ring + fx * d) * s, (-rz * ring + fz * d) * s});
+            offsets.add(new double[]{(rx * ring - fx * d) * s, (rz * ring - fz * d) * s});
+            offsets.add(new double[]{(-rx * ring - fx * d) * s, (-rz * ring - fz * d) * s});
+        }
+
+        // 2. Back row (row = +ring) expanding symmetrically from center column
+        offsets.add(new double[]{(fx * ring) * s, (fz * ring) * s});
+        for (int c = 1; c <= ring; c++) {
+            offsets.add(new double[]{(rx * c + fx * ring) * s, (rz * c + fz * ring) * s});
+            offsets.add(new double[]{(-rx * c + fx * ring) * s, (-rz * c + fz * ring) * s});
+        }
+
+        // 3. Front row (row = -ring) expanding symmetrically from center column
+        offsets.add(new double[]{(-fx * ring) * s, (-fz * ring) * s});
+        for (int c = 1; c <= ring; c++) {
+            offsets.add(new double[]{(rx * c - fx * ring) * s, (rz * c - fz * ring) * s});
+            offsets.add(new double[]{(-rx * c - fx * ring) * s, (-rz * c - fz * ring) * s});
+        }
+
+        return offsets;
+    }
+
+    private static void handleDuplicateFigure(DuplicateFigurePayload payload, IPayloadContext context) {
+        context.enqueueWork(() -> {
+            if (!(context.player() instanceof ServerPlayer serverPlayer)) {
+                return;
+            }
+            ServerLevel level = serverPlayer.serverLevel();
+            Entity target = level.getEntity(payload.sourceEntityId());
+            if (!(target instanceof GModFigureEntity source)
+                    || source.isRemoved()
+                    || source.distanceToSqr(serverPlayer) > MAX_EDIT_DISTANCE_SQR) {
+                return;
+            }
+
+            ModelAppearanceConfig config = payload.config() != null
+                    ? payload.config()
+                    : ModelAppearanceConfig.DEFAULT;
+
+            GModFigureEntity clone = new GModFigureEntity(ModEntities.GMOD_FIGURE.get(), level);
+            clone.setAppearance(config);
+            if (config.modelId().equalsIgnoreCase(source.getAppearance().modelId())) {
+                PhysicsShapeProfile override = source.getShapeOverrideProfile();
+                if (override != null) {
+                    clone.applyServerShapeOverride(override);
+                }
+            }
+            clone.setModelYaw(payload.yaw());
+
+            float spacing = Math.max(1.0f, Math.max(source.getHorizontalRadius(), clone.getHorizontalRadius()) * 2.25f + 0.25f);
+            List<GModFigureEntity> existingFigures = new ArrayList<>();
+            for (Entity entity : level.getAllEntities()) {
+                if (entity instanceof GModFigureEntity fig && !fig.isRemoved()) {
+                    existingFigures.add(fig);
+                }
+            }
+
+            List<double[]> firstRing = computeDuplicateRingOffsets(
+                    source.getX(),
+                    source.getZ(),
+                    serverPlayer.getX(),
+                    serverPlayer.getZ(),
+                    spacing,
+                    1
+            );
+            double spawnX = source.getX() + firstRing.get(0)[0];
+            double spawnY = source.getY();
+            double spawnZ = source.getZ() + firstRing.get(0)[1];
+            double minClearanceSq = (spacing * 0.72) * (spacing * 0.72);
+            double[] yCandidates = {source.getY(), source.getY() + 0.5, source.getY() + 1.0};
+
+            outer:
+            for (int ring = 1; ring <= MAX_DUPLICATE_RINGS; ring++) {
+                List<double[]> ringOffsets = ring == 1
+                        ? firstRing
+                        : computeDuplicateRingOffsets(
+                                source.getX(),
+                                source.getZ(),
+                                serverPlayer.getX(),
+                                serverPlayer.getZ(),
+                                spacing,
+                                ring
+                        );
+                for (double[] off : ringOffsets) {
+                    double cx = source.getX() + off[0];
+                    double cz = source.getZ() + off[1];
+                    boolean blockedByFigure = false;
+                    for (GModFigureEntity other : existingFigures) {
+                        double dx = other.getX() - cx;
+                        double dz = other.getZ() - cz;
+                        if (dx * dx + dz * dz < minClearanceSq) {
+                            blockedByFigure = true;
+                            break;
+                        }
+                    }
+                    if (blockedByFigure) {
+                        continue;
+                    }
+                    for (double cy : yCandidates) {
+                        if (level.isLoaded(BlockPos.containing(cx, cy, cz))
+                                && level.noCollision(clone, clone.getDimensions(Pose.STANDING).makeBoundingBox(cx, cy, cz))) {
+                            spawnX = cx;
+                            spawnY = cy;
+                            spawnZ = cz;
+                            break outer;
+                        }
+                    }
+                }
+            }
+
+            clone.setPos(spawnX, spawnY, spawnZ);
+            clone.setModelYaw(payload.yaw());
+            if (config.frozen()) {
+                clone.stopMotion();
+                clone.setPhysicsActive(false);
+            } else {
+                clone.setPhysicsActive(payload.physicsActive());
+            }
+            if (source.isEmoteSynced() && payload.emoteId().equals(source.getEmoteId())) {
+                clone.setEmoteState(
+                        payload.emoteId(),
+                        payload.emoteLoop(),
+                        payload.emoteSpeed(),
+                        false,
+                        source.getEmoteStartTick()
+                );
+            } else {
+                clone.setEmoteState(
+                        payload.emoteId(),
+                        payload.emoteLoop(),
+                        payload.emoteSpeed(),
+                        !payload.emoteId().isEmpty()
+                );
+            }
+            if (payload.ragdolled() && !config.frozen() && clone.supportsRagdoll()) {
+                clone.setRagdollFromEditor(true);
+            }
+            clone.setOwnerUuid(serverPlayer.getUUID());
+            if (config.isActive()) {
+                ModAttachments.setPlayerModelRotation(serverPlayer, config.modelId(), config.yawOffsetDeg());
+            }
+            GravityGunManager.recordSpawn(serverPlayer, clone);
+            level.addFreshEntity(clone);
+
+            level.playSound(null, spawnX, spawnY, spawnZ,
+                    SoundEvents.AMETHYST_BLOCK_PLACE, SoundSource.PLAYERS, 0.75f, 1.25f);
+            level.sendParticles(
+                    ParticleTypes.END_ROD,
+                    spawnX,
+                    spawnY + Math.max(0.4, clone.getBbHeight() * 0.5),
+                    spawnZ,
+                    8,
+                    0.22,
+                    0.35,
+                    0.22,
+                    0.02
+            );
+        });
+    }
+
+    private static void handleSyncAllFiguresEmote(SyncAllFiguresEmotePayload payload, IPayloadContext context) {
+        context.enqueueWork(() -> {
+            if (!(context.player() instanceof ServerPlayer serverPlayer)) {
+                return;
+            }
+            ServerLevel level = serverPlayer.serverLevel();
+            Entity target = level.getEntity(payload.sourceEntityId());
+            if (!(target instanceof GModFigureEntity source)
+                    || source.isRemoved()
+                    || source.distanceToSqr(serverPlayer) > MAX_EDIT_DISTANCE_SQR) {
+                return;
+            }
+
+            long gameTime = level.getGameTime();
+            String emoteId = payload.emoteId();
+
+            if (emoteId.isEmpty()) {
+                for (Entity entity : level.getAllEntities()) {
+                    if (entity instanceof GModFigureEntity fig && !fig.isRemoved()) {
+                        fig.setEmoteState(
+                                "",
+                                payload.emoteLoop(),
+                                payload.emoteSpeed(),
+                                false,
+                                GModFigureEntity.UNSYNCED_EMOTE_START_TICK
+                        );
+                    }
+                }
+                return;
+            }
+
+            long targetStartTick;
+            if (payload.restartEmote()
+                    || !emoteId.equals(source.getEmoteId())
+                    || !source.isEmoteSynced()) {
+                targetStartTick = gameTime;
+            } else if (Math.abs(payload.emoteSpeed() - source.getEmoteSpeed()) > 1.0e-4f) {
+                targetStartTick = GModFigureEntity.rebaseSyncedStartTickForSpeedChange(
+                        gameTime,
+                        source.getEmoteStartTick(),
+                        source.getEmoteSpeed(),
+                        payload.emoteSpeed()
+                );
+            } else {
+                targetStartTick = source.getEmoteStartTick();
+            }
+
+            for (Entity entity : level.getAllEntities()) {
+                if (entity instanceof GModFigureEntity fig && !fig.isRemoved()) {
+                    fig.setEmoteState(
+                            emoteId,
+                            payload.emoteLoop(),
+                            payload.emoteSpeed(),
+                            payload.restartEmote(),
+                            targetStartTick
+                    );
+                }
+            }
+        });
+    }
+
     private static void handleDeleteFigure(DeleteFigurePayload payload, IPayloadContext context) {
         context.enqueueWork(() -> {
             if (!(context.player() instanceof ServerPlayer serverPlayer)) {
@@ -634,6 +1178,54 @@ public final class ModNetworking {
                     && !figure.isRemoved()
                     && figure.distanceToSqr(serverPlayer) <= MAX_EDIT_DISTANCE_SQR) {
                 figure.despawnWithEffect();
+            }
+        });
+    }
+
+    private static void handleConfigureNextbot(ConfigureNextbotPayload payload, IPayloadContext context) {
+        context.enqueueWork(() -> {
+            if (!(context.player() instanceof ServerPlayer serverPlayer)) {
+                return;
+            }
+            Entity target = serverPlayer.serverLevel().getEntity(payload.entityId());
+            if (target instanceof GModNextbotEntity nextbot
+                    && !nextbot.isRemoved()
+                    && nextbot.distanceToSqr(serverPlayer) <= MAX_EDIT_DISTANCE_SQR) {
+                nextbot.setNextbotConfig(payload.config());
+            }
+        });
+    }
+
+    private static void handleSpawnNextbot(SpawnNextbotPayload payload, IPayloadContext context) {
+        context.enqueueWork(() -> {
+            if (!(context.player() instanceof ServerPlayer serverPlayer)) {
+                return;
+            }
+            if (!Double.isFinite(payload.x()) || !Double.isFinite(payload.y()) || !Double.isFinite(payload.z())) {
+                return;
+            }
+            if (serverPlayer.distanceToSqr(payload.x(), payload.y(), payload.z()) > MAX_EDIT_DISTANCE_SQR) {
+                return;
+            }
+            ServerLevel level = serverPlayer.serverLevel();
+            if (!level.isLoaded(BlockPos.containing(payload.x(), payload.y(), payload.z()))) {
+                return;
+            }
+            spawnNextbotAt(level, serverPlayer, payload.nextbotId(), payload.x(), payload.y(), payload.z());
+        });
+    }
+
+    private static void handleDeleteNextbot(DeleteNextbotPayload payload, IPayloadContext context) {
+        context.enqueueWork(() -> {
+            if (!(context.player() instanceof ServerPlayer serverPlayer)) {
+                return;
+            }
+            Entity target = serverPlayer.serverLevel().getEntity(payload.entityId());
+            if (target instanceof GModNextbotEntity nextbot
+                    && !nextbot.isRemoved()
+                    && nextbot.distanceToSqr(serverPlayer) <= MAX_EDIT_DISTANCE_SQR) {
+                nextbot.despawnWithEffect();
+                serverPlayer.displayClientMessage(Component.translatable("message.gmodmodels.nextbot.deleted"), true);
             }
         });
     }
@@ -1044,6 +1636,168 @@ public final class ModNetworking {
         }
     }
 
+    public record ConfigureFigurePayload(
+            int entityId,
+            ModelAppearanceConfig config,
+            float yaw,
+            boolean applyYaw,
+            String emoteId,
+            boolean emoteLoop,
+            float emoteSpeed,
+            boolean restartEmote,
+            boolean physicsActive,
+            byte ragdollAction
+    ) implements CustomPacketPayload {
+        public static final Type<ConfigureFigurePayload> TYPE =
+                new Type<>(ResourceLocation.fromNamespaceAndPath(GModModelsMod.MOD_ID, "configure_figure"));
+
+        public static final StreamCodec<RegistryFriendlyByteBuf, ConfigureFigurePayload> STREAM_CODEC =
+                StreamCodec.of(ConfigureFigurePayload::encode, ConfigureFigurePayload::decode);
+
+        public ConfigureFigurePayload {
+            config = config != null ? config : ModelAppearanceConfig.DEFAULT;
+            yaw = sanitizeYaw(yaw);
+            emoteId = GModFigureEntity.sanitizeEmoteId(emoteId);
+            emoteSpeed = GModFigureEntity.sanitizeEmoteSpeed(emoteSpeed);
+            ragdollAction = ragdollAction > 0 ? (byte) 1 : (ragdollAction < 0 ? (byte) -1 : (byte) 0);
+        }
+
+        private static void encode(RegistryFriendlyByteBuf buf, ConfigureFigurePayload payload) {
+            buf.writeVarInt(payload.entityId());
+            ModelAppearanceConfig.STREAM_CODEC.encode(buf, payload.config());
+            buf.writeFloat(payload.yaw());
+            buf.writeBoolean(payload.applyYaw());
+            buf.writeUtf(payload.emoteId(), MAX_EMOTE_ID_LENGTH);
+            buf.writeBoolean(payload.emoteLoop());
+            buf.writeFloat(payload.emoteSpeed());
+            buf.writeBoolean(payload.restartEmote());
+            buf.writeBoolean(payload.physicsActive());
+            buf.writeByte(payload.ragdollAction());
+        }
+
+        private static ConfigureFigurePayload decode(RegistryFriendlyByteBuf buf) {
+            int entityId = buf.readVarInt();
+            ModelAppearanceConfig config = ModelAppearanceConfig.STREAM_CODEC.decode(buf);
+            float yaw = buf.readFloat();
+            boolean applyYaw = buf.readBoolean();
+            String emoteId = buf.readUtf(MAX_EMOTE_ID_LENGTH);
+            boolean emoteLoop = buf.readBoolean();
+            float emoteSpeed = buf.readFloat();
+            boolean restartEmote = buf.readBoolean();
+            boolean physicsActive = buf.readBoolean();
+            byte ragdollAction = buf.readByte();
+            return new ConfigureFigurePayload(
+                    entityId, config, yaw, applyYaw,
+                    emoteId, emoteLoop, emoteSpeed, restartEmote,
+                    physicsActive, ragdollAction
+            );
+        }
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    public record DuplicateFigurePayload(
+            int sourceEntityId,
+            ModelAppearanceConfig config,
+            float yaw,
+            String emoteId,
+            boolean emoteLoop,
+            float emoteSpeed,
+            boolean physicsActive,
+            boolean ragdolled
+    ) implements CustomPacketPayload {
+        public static final Type<DuplicateFigurePayload> TYPE =
+                new Type<>(ResourceLocation.fromNamespaceAndPath(GModModelsMod.MOD_ID, "duplicate_figure"));
+
+        public static final StreamCodec<RegistryFriendlyByteBuf, DuplicateFigurePayload> STREAM_CODEC =
+                StreamCodec.of(DuplicateFigurePayload::encode, DuplicateFigurePayload::decode);
+
+        public DuplicateFigurePayload {
+            config = config != null ? config : ModelAppearanceConfig.DEFAULT;
+            yaw = sanitizeYaw(yaw);
+            emoteId = GModFigureEntity.sanitizeEmoteId(emoteId);
+            emoteSpeed = GModFigureEntity.sanitizeEmoteSpeed(emoteSpeed);
+        }
+
+        private static void encode(RegistryFriendlyByteBuf buf, DuplicateFigurePayload payload) {
+            buf.writeVarInt(payload.sourceEntityId());
+            ModelAppearanceConfig.STREAM_CODEC.encode(buf, payload.config());
+            buf.writeFloat(payload.yaw());
+            buf.writeUtf(payload.emoteId(), MAX_EMOTE_ID_LENGTH);
+            buf.writeBoolean(payload.emoteLoop());
+            buf.writeFloat(payload.emoteSpeed());
+            buf.writeBoolean(payload.physicsActive());
+            buf.writeBoolean(payload.ragdolled());
+        }
+
+        private static DuplicateFigurePayload decode(RegistryFriendlyByteBuf buf) {
+            int sourceEntityId = buf.readVarInt();
+            ModelAppearanceConfig config = ModelAppearanceConfig.STREAM_CODEC.decode(buf);
+            float yaw = buf.readFloat();
+            String emoteId = buf.readUtf(MAX_EMOTE_ID_LENGTH);
+            boolean emoteLoop = buf.readBoolean();
+            float emoteSpeed = buf.readFloat();
+            boolean physicsActive = buf.readBoolean();
+            boolean ragdolled = buf.readBoolean();
+            return new DuplicateFigurePayload(
+                    sourceEntityId, config, yaw,
+                    emoteId, emoteLoop, emoteSpeed,
+                    physicsActive, ragdolled
+            );
+        }
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    public record SyncAllFiguresEmotePayload(
+            int sourceEntityId,
+            String emoteId,
+            boolean emoteLoop,
+            float emoteSpeed,
+            boolean restartEmote
+    ) implements CustomPacketPayload {
+        public static final Type<SyncAllFiguresEmotePayload> TYPE =
+                new Type<>(ResourceLocation.fromNamespaceAndPath(GModModelsMod.MOD_ID, "sync_all_figures_emote"));
+
+        public static final StreamCodec<RegistryFriendlyByteBuf, SyncAllFiguresEmotePayload> STREAM_CODEC =
+                StreamCodec.of(SyncAllFiguresEmotePayload::encode, SyncAllFiguresEmotePayload::decode);
+
+        public SyncAllFiguresEmotePayload {
+            emoteId = GModFigureEntity.sanitizeEmoteId(emoteId);
+            emoteSpeed = GModFigureEntity.sanitizeEmoteSpeed(emoteSpeed);
+        }
+
+        private static void encode(RegistryFriendlyByteBuf buf, SyncAllFiguresEmotePayload payload) {
+            buf.writeVarInt(payload.sourceEntityId());
+            buf.writeUtf(payload.emoteId(), MAX_EMOTE_ID_LENGTH);
+            buf.writeBoolean(payload.emoteLoop());
+            buf.writeFloat(payload.emoteSpeed());
+            buf.writeBoolean(payload.restartEmote());
+        }
+
+        private static SyncAllFiguresEmotePayload decode(RegistryFriendlyByteBuf buf) {
+            int sourceEntityId = buf.readVarInt();
+            String emoteId = buf.readUtf(MAX_EMOTE_ID_LENGTH);
+            boolean emoteLoop = buf.readBoolean();
+            float emoteSpeed = buf.readFloat();
+            boolean restartEmote = buf.readBoolean();
+            return new SyncAllFiguresEmotePayload(
+                    sourceEntityId, emoteId, emoteLoop, emoteSpeed, restartEmote
+            );
+        }
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
     public record DeleteFigurePayload(int entityId)
             implements CustomPacketPayload {
         public static final Type<DeleteFigurePayload> TYPE =
@@ -1053,6 +1807,117 @@ public final class ModNetworking {
                 StreamCodec.composite(
                         ByteBufCodecs.VAR_INT, DeleteFigurePayload::entityId,
                         DeleteFigurePayload::new
+                );
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    public record ConfigureNextbotPayload(int entityId, NextbotConfig config)
+            implements CustomPacketPayload {
+        public static final Type<ConfigureNextbotPayload> TYPE =
+                new Type<>(ResourceLocation.fromNamespaceAndPath(GModModelsMod.MOD_ID, "configure_nextbot"));
+
+        public static final StreamCodec<RegistryFriendlyByteBuf, ConfigureNextbotPayload> STREAM_CODEC =
+                StreamCodec.of(ConfigureNextbotPayload::encode, ConfigureNextbotPayload::decode);
+
+        public ConfigureNextbotPayload {
+            config = (config != null ? config : NextbotConfig.DEFAULT).sanitized();
+        }
+
+        private static void encode(RegistryFriendlyByteBuf buf, ConfigureNextbotPayload payload) {
+            NextbotConfig cfg = payload.config();
+            buf.writeVarInt(payload.entityId());
+            buf.writeUtf(cfg.nextbotId(), MAX_EMOTE_ID_LENGTH);
+            buf.writeBoolean(cfg.chaseEnabled());
+            buf.writeFloat(cfg.speed());
+            buf.writeFloat(cfg.scale());
+            buf.writeFloat(cfg.chaseRange());
+            buf.writeBoolean(cfg.attackEnabled());
+            buf.writeFloat(cfg.attackDamage());
+            buf.writeBoolean(cfg.canJump());
+            buf.writeFloat(cfg.jumpPower());
+            buf.writeBoolean(cfg.soundEnabled());
+            buf.writeFloat(cfg.soundVolume());
+            buf.writeFloat(cfg.soundRange());
+        }
+
+        private static ConfigureNextbotPayload decode(RegistryFriendlyByteBuf buf) {
+            int entityId = buf.readVarInt();
+            String id = buf.readUtf(MAX_EMOTE_ID_LENGTH);
+            boolean chaseEnabled = buf.readBoolean();
+            float speed = buf.readFloat();
+            float scale = buf.readFloat();
+            float chaseRange = buf.readFloat();
+            boolean attackEnabled = buf.readBoolean();
+            float attackDamage = buf.readFloat();
+            boolean canJump = buf.readBoolean();
+            float jumpPower = buf.readFloat();
+            boolean soundEnabled = buf.readBoolean();
+            float soundVolume = buf.readFloat();
+            float soundRange = buf.readFloat();
+            NextbotConfig cfg = new NextbotConfig(
+                    id, chaseEnabled, speed, scale, chaseRange,
+                    attackEnabled, attackDamage, canJump, jumpPower,
+                    soundEnabled, soundVolume, soundRange
+            ).sanitized();
+            return new ConfigureNextbotPayload(entityId, cfg);
+        }
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    public record SpawnNextbotPayload(String nextbotId, double x, double y, double z)
+            implements CustomPacketPayload {
+        public static final Type<SpawnNextbotPayload> TYPE =
+                new Type<>(ResourceLocation.fromNamespaceAndPath(GModModelsMod.MOD_ID, "spawn_nextbot"));
+
+        public static final StreamCodec<RegistryFriendlyByteBuf, SpawnNextbotPayload> STREAM_CODEC =
+                StreamCodec.of(SpawnNextbotPayload::encode, SpawnNextbotPayload::decode);
+
+        public SpawnNextbotPayload {
+            nextbotId = NextbotConfig.sanitizeId(nextbotId);
+            x = Double.isFinite(x) ? x : 0.0;
+            y = Double.isFinite(y) ? y : 0.0;
+            z = Double.isFinite(z) ? z : 0.0;
+        }
+
+        private static void encode(RegistryFriendlyByteBuf buf, SpawnNextbotPayload payload) {
+            buf.writeUtf(payload.nextbotId(), MAX_EMOTE_ID_LENGTH);
+            buf.writeDouble(payload.x());
+            buf.writeDouble(payload.y());
+            buf.writeDouble(payload.z());
+        }
+
+        private static SpawnNextbotPayload decode(RegistryFriendlyByteBuf buf) {
+            return new SpawnNextbotPayload(
+                    buf.readUtf(MAX_EMOTE_ID_LENGTH),
+                    buf.readDouble(),
+                    buf.readDouble(),
+                    buf.readDouble()
+            );
+        }
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
+    }
+
+    public record DeleteNextbotPayload(int entityId)
+            implements CustomPacketPayload {
+        public static final Type<DeleteNextbotPayload> TYPE =
+                new Type<>(ResourceLocation.fromNamespaceAndPath(GModModelsMod.MOD_ID, "delete_nextbot"));
+
+        public static final StreamCodec<RegistryFriendlyByteBuf, DeleteNextbotPayload> STREAM_CODEC =
+                StreamCodec.composite(
+                        ByteBufCodecs.VAR_INT, DeleteNextbotPayload::entityId,
+                        DeleteNextbotPayload::new
                 );
 
         @Override

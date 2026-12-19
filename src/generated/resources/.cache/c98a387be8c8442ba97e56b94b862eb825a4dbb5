@@ -1,3 +1,6 @@
-// 1.21.1	2026-12-09T20:47:13.4208735	Item Models: gmodmodels
+// 1.21.1	2026-12-19T02:49:53.2683412	Item Models: gmodmodels
 0aeabe28d6b6f544fc18442f7f4ee996c5fb7401 assets/gmodmodels/models/item/gmod_gravity_gun.json
+951a86ab55b37c317f48a5f038dea4c94dd518d1 assets/gmodmodels/models/item/gmod_model_editor.json
+392cea46f70bb66fbde89809e85e39bb98407e27 assets/gmodmodels/models/item/gmod_nextbot_spawner.json
 e9ad1aaf2d5b93d4715db842abd45e74fd69d262 assets/gmodmodels/models/item/gmod_toolgun.json
+10c3dfdece91463969c45eb03a9074ba3395e53a assets/gmodmodels/models/item/gmod_weapon.json

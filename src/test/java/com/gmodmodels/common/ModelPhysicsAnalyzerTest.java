@@ -4,7 +4,10 @@ import com.gmodmodels.common.physics.ModelPhysicsAnalyzer;
 import com.gmodmodels.common.physics.PhysicsShapeProfile;
 import com.gmodmodels.common.physics.PhysicsShapeType;
 import com.gmodmodels.source.model.LoadedSourceModel;
+import com.gmodmodels.source.model.SourceBodyPart;
 import com.gmodmodels.source.model.SourceBone;
+import com.gmodmodels.source.model.SourceMesh;
+import com.gmodmodels.source.model.SourceSubModel;
 import net.minecraft.nbt.CompoundTag;
 import org.joml.Matrix4f;
 import org.joml.Quaternionf;
@@ -88,6 +91,95 @@ class ModelPhysicsAnalyzerTest {
         );
         PhysicsShapeProfile profile = ModelPhysicsAnalyzer.analyze(model, Map.of(), 0.0f);
         assertEquals(PhysicsShapeType.HUMANOID, profile.shapeType());
+    }
+
+    @Test
+    void humanoidColliderExcludesTPoseArmsAndLongTailSoProneBodyDoesNotFloat() {
+        List<SourceBone> bones = List.of(
+                bone(0, "ValveBiped.Bip01_Pelvis", -1),
+                bone(1, "ValveBiped.Bip01_Spine2", 0),
+                bone(2, "ValveBiped.Bip01_Head1", 1),
+                bone(3, "ValveBiped.Bip01_L_UpperArm", 1),
+                bone(4, "ValveBiped.Bip01_R_UpperArm", 1),
+                bone(5, "ValveBiped.Bip01_L_Thigh", 0),
+                bone(6, "ValveBiped.Bip01_R_Thigh", 0),
+                bone(7, "Cat_Tail_01", 0),
+                bone(8, "Bone_Extra_Unnamed_Tail", 7)
+        );
+
+        // Build Source Z-up vertices (recommendedScale = 1.0, rootYawOffsetDeg = 0 -> rotX(-90): mcX=srcX, mcY=srcZ, mcZ=-srcY)
+        List<float[]> verts = new ArrayList<>();
+        List<Integer> vertBones = new ArrayList<>();
+        // Core torso + legs: X in [-0.14, 0.14], Y(mc) in [0.0, 1.35], Z(mc) in [-0.11, 0.12]
+        for (int ix = -1; ix <= 1; ix += 2) {
+            for (int iz = -1; iz <= 1; iz += 2) {
+                for (int iy = 0; iy <= 10; iy++) {
+                    float mcX = ix * 0.14f;
+                    float mcY = iy * 0.135f;
+                    float mcZ = iz < 0 ? -0.11f : 0.12f;
+                    // Invert rotX(-90): srcX = mcX, srcY = -mcZ, srcZ = mcY
+                    verts.add(new float[]{mcX, -mcZ, mcY});
+                    vertBones.add(iy < 4 ? (ix > 0 ? 5 : 6) : (iy < 8 ? 1 : 2));
+                }
+            }
+        }
+        // T-pose outstretched arms sticking far out to X = +/- 0.78m!
+        for (int k = 0; k < 12; k++) {
+            float armX = 0.25f + k * 0.048f;
+            verts.add(new float[]{armX, 0.0f, 1.05f});
+            vertBones.add(3);
+            verts.add(new float[]{-armX, 0.0f, 1.05f});
+            vertBones.add(4);
+        }
+        // Long protruding tail sticking far backward to mcZ = -0.68m (srcY = +0.68m)!
+        for (int k = 0; k < 12; k++) {
+            float tailMcZ = -0.18f - k * 0.045f;
+            verts.add(new float[]{0.0f, -tailMcZ, 0.70f});
+            vertBones.add(k < 6 ? 7 : 8);
+        }
+
+        int vc = verts.size();
+        float[] pos = new float[vc * 3];
+        float[] norm = new float[vc * 3];
+        float[] uvs = new float[vc * 2];
+        int[] boneIds = new int[vc * 4];
+        float[] boneWeights = new float[vc * 4];
+        for (int i = 0; i < vc; i++) {
+            pos[i * 3] = verts.get(i)[0];
+            pos[i * 3 + 1] = verts.get(i)[1];
+            pos[i * 3 + 2] = verts.get(i)[2];
+            norm[i * 3 + 2] = 1.0f;
+            boneIds[i * 4] = vertBones.get(i);
+            boneWeights[i * 4] = 1.0f;
+        }
+        float[] tangents = new float[vc * 4];
+        SourceMesh mesh = new SourceMesh(0, pos, norm, tangents, uvs, boneIds, boneWeights, new int[]{0, 1, 2}, List.of());
+        SourceBodyPart bp = new SourceBodyPart("body", 1, List.of(new SourceSubModel("main", List.of(mesh))));
+        LoadedSourceModel catModel = new LoadedSourceModel(
+                "test:tpose_tailed_cat", "T-Pose Cat", bones, List.of(bp), List.of(),
+                new int[0][], List.of(), List.of(), List.of(), 1.0f, 0.0f,
+                new Vector3f(0.0f, 1.2f, 0.0f),
+                new Vector3f(-0.78f, 0.0f, -0.68f),
+                new Vector3f(0.78f, 1.35f, 0.12f)
+        );
+
+        ModelPhysicsAnalyzer.clearCache();
+        PhysicsShapeProfile profile = ModelPhysicsAnalyzer.analyze(catModel, Map.of(), 0.0f);
+        assertEquals(PhysicsShapeType.HUMANOID, profile.shapeType());
+        assertTrue(profile.halfExtents().x < 0.22f,
+                "Humanoid width must ignore T-pose arms (expected < 0.22, got " + profile.halfExtents().x + ")");
+        assertTrue(profile.halfExtents().z < 0.18f,
+                "Humanoid depth must ignore protruding tail (expected < 0.18, got " + profile.halfExtents().z + ")");
+        assertTrue(Math.abs(profile.localCenter().z) < 0.05f,
+                "Humanoid center Z must stay inside torso instead of shifting into tail, got " + profile.localCenter().z);
+
+        // Standing feet touch y = 0, prone belly/side rests flush on floor without floating
+        float standDown = profile.supportDownY(new Quaternionf());
+        assertEquals(0.675f, standDown, 0.03f, "Standing supportDownY should match half standing height");
+        float bellyDown = profile.supportDownY(new Quaternionf().rotateX((float) (Math.PI / 2.0)));
+        assertTrue(bellyDown < 0.16f, "Prone belly supportDownY must hug torso without floating, got " + bellyDown);
+        float sideDown = profile.supportDownY(new Quaternionf().rotateZ((float) (Math.PI / 2.0)));
+        assertTrue(sideDown < 0.20f, "Side-lying supportDownY must hug torso without floating, got " + sideDown);
     }
 
     @Test

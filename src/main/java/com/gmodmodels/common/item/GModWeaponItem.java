@@ -229,11 +229,12 @@ public class GModWeaponItem extends Item {
             if (!GModWeaponCombatEvents.tryConsumeRapidFireSlot(entity.getUUID(), gameTick, config.fireRateRps())) {
                 break;
             }
+            var launch = GModProjectileEntity.computeLaunch(entity, hand, config);
             for (int p = 0; p < spec.pelletCount(); p++) {
                 GModProjectileEntity proj = new GModProjectileEntity(ModEntities.GMOD_PROJECTILE.get(), level);
                 proj.setOwner(entity);
                 proj.configure(spec, perProjDamage);
-                proj.launchFrom(entity, hand, spec.speed(), spec.spreadDeg());
+                proj.launch(launch, spec.speed(), spec.spreadDeg());
                 level.addFreshEntity(proj);
             }
 
@@ -376,8 +377,11 @@ public class GModWeaponItem extends Item {
         } else {
             WeaponProjectileSpec spec = WeaponProjectileSpec.resolve(
                     SourceModelRegistry.get(), config.modelId(), config.worldModelId());
-            tooltip.add(Component.literal("Mode: Ranged (" + spec.shortDisplayName() + ")")
-                    .withStyle(ChatFormatting.GOLD));
+            tooltip.add(Component.translatableWithFallback(
+                    "tooltip.gmodmodels.weapon.mode.ranged",
+                    "Mode: Ranged (%s)",
+                    spec.shortDisplayComponent()
+            ).withStyle(ChatFormatting.GOLD));
             tooltip.add(Component.translatableWithFallback(
                     "tooltip.gmodmodels.weapon.ranged_stats",
                     "Damage: %s | Fire Rate: %s/s",

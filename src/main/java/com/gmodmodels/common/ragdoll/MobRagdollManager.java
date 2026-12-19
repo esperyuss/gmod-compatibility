@@ -7,6 +7,8 @@ import com.gmodmodels.common.physics.PhysicsShapeProfile;
 import com.gmodmodels.common.physics.PhysicsShapeType;
 import com.gmodmodels.common.physics.RigidBodyPhysicsEngine;
 import com.gmodmodels.common.physics.RigidBodyState;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -27,6 +29,7 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.event.entity.EntityJoinLevelEvent;
 import net.neoforged.neoforge.event.entity.living.LivingDeathEvent;
 import net.neoforged.neoforge.event.entity.living.LivingFallEvent;
 import net.neoforged.neoforge.event.entity.living.LivingIncomingDamageEvent;
@@ -60,6 +63,7 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 @EventBusSubscriber(modid = GModModelsMod.MOD_ID, bus = EventBusSubscriber.Bus.GAME)
 public final class MobRagdollManager {
+    private static final String PERSISTED_STATE = "gmodmodels:ragdoll";
     /** Resting still on ground for 2.5s (50 ticks) before standing back up. */
     public static final int STILL_GROUND_TICKS_TO_RECOVER = 50;
     /** Smooth stand-up animation duration (0.5s = 10 ticks). */
@@ -87,9 +91,7 @@ public final class MobRagdollManager {
         final boolean previousNoGravity;
 
         Phase phase = Phase.HELD;
-        int stillGroundTicks;
-        int calmWaterTicks;
-        int wedgedStillTicks;
+        final RagdollRestTimer rest = new RagdollRestTimer();
         int recoveryTicks;
         int impactSoundCooldown;
         int bumpSoundCooldown;
@@ -131,6 +133,42 @@ public final class MobRagdollManager {
     private static volatile long serverTickCounter = 0L;
 
     private MobRagdollManager() {
+    }
+
+    // Vanilla saves NoAI and NoGravity even when a chunk unloads in the middle of a throw.
+    // Keep the original flags with the mob so a later recovery can always restore them.
+    private static void rememberMob(Mob mob, RagdollEntry entry) {
+        CompoundTag tag = new CompoundTag();
+        tag.putBoolean("NoAI", entry.previousNoAi);
+        tag.putBoolean("NoGravity", entry.previousNoGravity);
+        Quaternionf q = entry.bodyState.orientation;
+        tag.putFloat("X", q.x);
+        tag.putFloat("Y", q.y);
+        tag.putFloat("Z", q.z);
+        tag.putFloat("W", q.w);
+        mob.getPersistentData().put(PERSISTED_STATE, tag);
+    }
+
+    @SubscribeEvent
+    public static void onMobLoaded(EntityJoinLevelEvent event) {
+        if (!(event.getLevel() instanceof ServerLevel level) || !(event.getEntity() instanceof Mob mob)
+                || (!event.loadedFromDisk() && !mob.isNoAi()) || !isRagdollSupported(mob)
+                || !mob.getPersistentData().contains(PERSISTED_STATE, Tag.TAG_COMPOUND)) {
+            return;
+        }
+        CompoundTag tag = mob.getPersistentData().getCompound(PERSISTED_STATE);
+        RagdollEntry entry = new RagdollEntry(mob, level.dimension(), buildProfileForMob(mob),
+                tag.getBoolean("NoAI"), tag.getBoolean("NoGravity"));
+        Quaternionf q = new Quaternionf(tag.getFloat("X"), tag.getFloat("Y"), tag.getFloat("Z"), tag.getFloat("W"));
+        if (Float.isFinite(q.lengthSquared()) && q.lengthSquared() > 1e-8f) {
+            entry.bodyState.orientation.set(q).normalize();
+        }
+        Vec3 v = mob.getDeltaMovement();
+        entry.bodyState.linearVelocity.set(v.x * 20, v.y * 20, v.z * 20);
+        entry.phase = Phase.TUMBLING;
+        mob.setNoGravity(true);
+        mob.setNoAi(true);
+        ACTIVE_RAGDOLLS.put(mob.getUUID(), entry);
     }
 
     /**
@@ -213,14 +251,13 @@ public final class MobRagdollManager {
         }
 
         entry.phase = Phase.HELD;
-        entry.stillGroundTicks = 0;
-        entry.calmWaterTicks = 0;
-        entry.wedgedStillTicks = 0;
+        entry.rest.reset();
         entry.recoveryTicks = 0;
         entry.restingSynced = false;
         entry.bodyState.sleepTicks = 0;
         entry.bodyState.resetVelocity();
 
+        rememberMob(mob, entry);
         mob.setNoAi(true);
         mob.setNoGravity(true);
         mob.fallDistance = 0.0f;
@@ -386,17 +423,9 @@ public final class MobRagdollManager {
         Vec3 v = launchVelPerTick != null ? launchVelPerTick : Vec3.ZERO;
         Vector3f w = angVelRadPerSec != null ? new Vector3f(angVelRadPerSec) : new Vector3f();
 
-        // Give a subtle natural tip-over spin if released gently while upright so it flops onto the ground like a ragdoll!
-        Vector3f localUp = entry.bodyState.orientation.transform(new Vector3f(0.0f, 1.0f, 0.0f));
-        if (w.lengthSquared() < 0.35f && localUp.y > 0.75f) {
-            float sign = ((mob.getId() & 1) == 0) ? 1.0f : -1.0f;
-            w.add(1.6f * sign, 0.25f * sign, 1.1f * sign);
-        }
-
+        applyLaunchTilt(entry.bodyState.orientation, w, mob.getId());
         entry.phase = Phase.TUMBLING;
-        entry.stillGroundTicks = 0;
-        entry.calmWaterTicks = 0;
-        entry.wedgedStillTicks = 0;
+        entry.rest.reset();
         entry.recoveryTicks = 0;
         entry.restingSynced = false;
         entry.bodyState.sleepTicks = 0;
@@ -406,6 +435,7 @@ public final class MobRagdollManager {
         float supportDown = entry.profile.supportDownY(entry.bodyState.orientation);
         entry.bodyState.comPosition.set(mob.getX(), mob.getY() + supportDown, mob.getZ());
 
+        rememberMob(mob, entry);
         mob.setNoAi(true);
         mob.setNoGravity(true);
         mob.setDeltaMovement(v);
@@ -414,6 +444,15 @@ public final class MobRagdollManager {
         mob.hasImpulse = true;
 
         syncEntryToTrackers(mob, entry, true);
+    }
+
+    /** A gentle release should also tip an upright body. */
+    public static void applyLaunchTilt(Quaternionf orientation, Vector3f w, int entityId) {
+        Vector3f localUp = orientation.transform(new Vector3f(0.0f, 1.0f, 0.0f));
+        if (w.lengthSquared() < 0.35f && localUp.y > 0.75f) {
+            float sign = ((entityId & 1) == 0) ? 1.0f : -1.0f;
+            w.add(1.6f * sign, 0.25f * sign, 1.1f * sign);
+        }
     }
 
     @SubscribeEvent
@@ -456,7 +495,13 @@ public final class MobRagdollManager {
                     // Driven directly by GravityGunManager.onServerTick -> onHeldTick
                 }
                 case TUMBLING -> tickTumbling(level, mob, entry);
-                case RECOVERING -> tickRecovering(level, mob, entry);
+                case RECOVERING -> {
+                    if (RagdollSettings.get(server).mobs()) {
+                        tickRecovering(level, mob, entry);
+                    } else {
+                        launchIntoTumbling(mob, entry, Vec3.ZERO, new Vector3f());
+                    }
+                }
             }
         }
     }
@@ -468,6 +513,13 @@ public final class MobRagdollManager {
         // Player walk-in nudge on a ragdolled mob
         applyPlayerBump(level, mob, entry);
 
+        // A disabled recovery can keep many mobs asleep indefinitely. Wake on a bump or loss of support.
+        if (entry.restingSynced && !mob.isInWater() && !RagdollSettings.get(level.getServer()).mobs()
+                && (mob.tickCount % 4 != 0 || !level.noCollision(mob, mob.getBoundingBox().move(0, -0.06, 0)))) {
+            entry.rest.tick(state, true, STILL_GROUND_TICKS_TO_RECOVER);
+            return;
+        }
+
         boolean wasInWater = state.inWater;
         state.inWater = mob.isInWater();
         if (!wasInWater && state.inWater && state.linearVelocity.y < -2.0) {
@@ -478,6 +530,7 @@ public final class MobRagdollManager {
         // Sync COM position with current entity feet before stepping
         float supportDown = profile.supportDownY(state.orientation);
         state.comPosition.set(mob.getX(), mob.getY() + supportDown, mob.getZ());
+        state.ragdolled = true;
 
         boolean settled = RigidBodyPhysicsEngine.stepTick(
                 state,
@@ -517,33 +570,8 @@ public final class MobRagdollManager {
                     SoundSource.NEUTRAL, volume, pitch);
         }
 
-        // Check stillness / settle timers for standing back up
-        double linSpeedSq = state.linearVelocity.lengthSquared();
-        double angSpeedSq = state.angularVelocity.lengthSquared();
-        boolean nearlyStill = linSpeedSq < 0.08 && angSpeedSq < 0.12;
-
-        if (settled || (state.grounded && nearlyStill)) {
-            entry.stillGroundTicks++;
-            entry.calmWaterTicks = 0;
-            entry.wedgedStillTicks = 0;
-        } else if (state.inWater && linSpeedSq < 0.8 && angSpeedSq < 0.5) {
-            entry.calmWaterTicks++;
-            entry.stillGroundTicks = 0;
-            entry.wedgedStillTicks = 0;
-        } else if (nearlyStill) {
-            entry.wedgedStillTicks++;
-            entry.stillGroundTicks = 0;
-            entry.calmWaterTicks = 0;
-        } else {
-            entry.stillGroundTicks = 0;
-            entry.calmWaterTicks = 0;
-            entry.wedgedStillTicks = 0;
-            entry.restingSynced = false;
-        }
-
-        if (entry.stillGroundTicks >= STILL_GROUND_TICKS_TO_RECOVER
-                || entry.calmWaterTicks >= CALM_WATER_TICKS_TO_RECOVER
-                || entry.wedgedStillTicks >= WEDGED_STILL_TICKS_TO_RECOVER) {
+        if (entry.rest.tick(state, settled, STILL_GROUND_TICKS_TO_RECOVER)
+                && RagdollSettings.get(level.getServer()).mobs()) {
             beginRecovery(level, mob, entry);
             return;
         }
@@ -553,6 +581,7 @@ public final class MobRagdollManager {
             syncEntryToTrackers(mob, entry, true);
         } else if (!entry.restingSynced) {
             entry.restingSynced = true;
+            rememberMob(mob, entry);
             syncEntryToTrackers(mob, entry, true);
         }
     }
@@ -581,7 +610,7 @@ public final class MobRagdollManager {
             double bumpSpeed = Math.min(5.0, walkSpeed * 14.0 + 1.0);
             double relY = (player.getY() + player.getBbHeight() * 0.45) - entry.bodyState.comPosition.y;
             RigidBodyPhysicsEngine.applyBumpImpulse(entry.bodyState, entry.profile, dir, bumpSpeed, relY);
-            entry.stillGroundTicks = 0;
+            entry.rest.reset();
             entry.restingSynced = false;
             entry.bumpSoundCooldown = 10;
             level.playSound(null, mob.getX(), mob.getY(), mob.getZ(),
@@ -817,6 +846,7 @@ public final class MobRagdollManager {
         mob.setDeltaMovement(Vec3.ZERO);
         mob.fallDistance = 0.0f;
         mob.setOnGround(onGroundNow);
+        mob.getPersistentData().remove(PERSISTED_STATE);
         mob.setNoAi(entry.previousNoAi);
         mob.setNoGravity(entry.previousNoGravity);
         mob.teleportTo(mob.getX(), mob.getY(), mob.getZ());
@@ -890,6 +920,7 @@ public final class MobRagdollManager {
         RagdollEntry removed = ACTIVE_RAGDOLLS.remove(entity.getUUID());
         FALL_IMMUNITY_UNTIL_TICK.remove(entity.getUUID());
         if (removed != null) {
+            entity.getPersistentData().remove(PERSISTED_STATE);
             if (entity instanceof Mob mob) {
                 mob.setNoAi(removed.previousNoAi);
                 mob.setNoGravity(removed.previousNoGravity);
@@ -905,6 +936,7 @@ public final class MobRagdollManager {
             ServerLevel level = server.getLevel(entry.dimension);
             Entity found = level != null ? level.getEntity(entry.entityUuid) : null;
             if (found instanceof Mob mob && !mob.isRemoved()) {
+                rememberMob(mob, entry);
                 mob.setNoAi(entry.previousNoAi);
                 mob.setNoGravity(entry.previousNoGravity);
                 mob.fallDistance = 0.0f;

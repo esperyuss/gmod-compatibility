@@ -48,6 +48,8 @@ public final class EmoteCameraController {
     private float orbitPitch = DEFAULT_ORBIT_PITCH;
     private float orbitDistance = DEFAULT_ORBIT_DISTANCE;
     private EmoteCameraMode mode = EmoteCameraMode.ORBIT_3P;
+    private final EmoteCameraTransition transition = new EmoteCameraTransition();
+    private long lastFrameNanos = 0L;
 
     private EmoteCameraController() {
     }
@@ -63,6 +65,7 @@ public final class EmoteCameraController {
     }
 
     public void setMode(@Nullable EmoteCameraMode newMode) {
+        EmoteCameraMode previousMode = this.mode;
         EmoteCameraMode resolved = newMode != null ? newMode : EmoteCameraMode.ORBIT_3P;
         this.mode = resolved;
         EmotePreferencesStore.getInstance().setCameraMode(resolved);
@@ -76,11 +79,22 @@ public final class EmoteCameraController {
         }
         LocalPlayer player = mc.player;
         if (resolved == EmoteCameraMode.ORBIT_3P) {
+            if (previousMode != EmoteCameraMode.ORBIT_3P) {
+                float fromYaw = (player != null && Float.isFinite(player.getYRot()))
+                        ? Mth.wrapDegrees(player.getYRot())
+                        : lockedFacingYaw;
+                float fromPitch = (player != null && Float.isFinite(player.getXRot()))
+                        ? Mth.clamp(player.getXRot(), -90.0f, 90.0f)
+                        : savedPreEmotePitch;
+                startTransition(fromYaw, fromPitch, 0.0f);
+            }
             mc.options.setCameraType(CameraType.THIRD_PERSON_BACK);
             if (player != null) {
                 applyAnchor(player);
             }
         } else {
+            transition.reset();
+            lastFrameNanos = 0L;
             mc.options.setCameraType(CameraType.FIRST_PERSON);
             if (player != null) {
                 restorePlayerAngles(player, lockedFacingYaw, savedPreEmotePitch);
@@ -115,9 +129,24 @@ public final class EmoteCameraController {
         this.active = true;
 
         if (this.mode == EmoteCameraMode.ORBIT_3P) {
+            if (!wasActive) {
+                if (this.prevCameraType == CameraType.THIRD_PERSON_BACK) {
+                    startTransition(safeYaw, this.savedPreEmotePitch, EmoteCameraTransition.VANILLA_THIRD_PERSON_DISTANCE);
+                } else if (this.prevCameraType == CameraType.THIRD_PERSON_FRONT) {
+                    startTransition(
+                            Mth.wrapDegrees(safeYaw + 180.0f),
+                            -this.savedPreEmotePitch,
+                            EmoteCameraTransition.VANILLA_THIRD_PERSON_DISTANCE
+                    );
+                } else {
+                    startTransition(safeYaw, this.savedPreEmotePitch, 0.0f);
+                }
+            }
             mc.options.setCameraType(CameraType.THIRD_PERSON_BACK);
             applyAnchor(player);
         } else {
+            transition.reset();
+            lastFrameNanos = 0L;
             mc.options.setCameraType(CameraType.FIRST_PERSON);
         }
     }
@@ -127,6 +156,8 @@ public final class EmoteCameraController {
             return;
         }
         this.active = false;
+        this.transition.reset();
+        this.lastFrameNanos = 0L;
 
         Minecraft mc = Minecraft.getInstance();
         if (mc != null && mc.options != null && this.prevCameraType != null) {
@@ -190,14 +221,22 @@ public final class EmoteCameraController {
         if (!INSTANCE.isOrbitThirdPersonActive()) {
             return;
         }
-        event.setYaw(INSTANCE.orbitYaw);
-        event.setPitch(INSTANCE.orbitPitch);
+        EmoteCameraTransition.Sample sample = INSTANCE.transition.sample(
+                INSTANCE.orbitYaw, INSTANCE.orbitPitch, INSTANCE.orbitDistance);
+        event.setYaw(sample.yaw());
+        event.setPitch(sample.pitch());
         event.setRoll(0.0f);
     }
 
     @SubscribeEvent
     public static void onCalculateDetachedCameraDistance(CalculateDetachedCameraDistanceEvent event) {
         if (!INSTANCE.isOrbitThirdPersonActive()) {
+            return;
+        }
+        if (INSTANCE.transition.isActive()) {
+            EmoteCameraTransition.Sample sample = INSTANCE.transition.sample(
+                    INSTANCE.orbitYaw, INSTANCE.orbitPitch, INSTANCE.orbitDistance);
+            event.setDistance(Mth.clamp(sample.distance(), 0.0f, MAX_DETACHED_DISTANCE));
             return;
         }
         event.setDistance(Mth.clamp(INSTANCE.orbitDistance, MIN_DETACHED_DISTANCE, MAX_DETACHED_DISTANCE));
@@ -235,6 +274,8 @@ public final class EmoteCameraController {
         if (mc == null || mc.player == null || mc.options == null) {
             active = false;
             prevCameraType = null;
+            transition.reset();
+            lastFrameNanos = 0L;
             return;
         }
         if (!ClientEmoteController.getInstance().isLocalPlayerEmoting()) {
@@ -257,6 +298,8 @@ public final class EmoteCameraController {
             return;
         }
 
+        advanceTransition(mc.isPaused());
+
         LocalPlayer player = mc.player;
         if (mc.screen == null) {
             float dYaw = Mth.wrapDegrees(player.getYRot() - lockedFacingYaw);
@@ -269,6 +312,26 @@ public final class EmoteCameraController {
             }
         }
         applyAnchor(player);
+    }
+
+    private void startTransition(float fromYaw, float fromPitch, float fromDistance) {
+        transition.start(fromYaw, fromPitch, fromDistance, EmoteCameraTransition.DEFAULT_DURATION_SEC);
+        lastFrameNanos = System.nanoTime();
+    }
+
+    private void advanceTransition(boolean paused) {
+        long now = System.nanoTime();
+        if (!transition.isActive()) {
+            lastFrameNanos = now;
+            return;
+        }
+        long prev = lastFrameNanos;
+        lastFrameNanos = now;
+        if (paused || prev <= 0L) {
+            return;
+        }
+        float dt = (now - prev) * 1.0e-9f;
+        transition.advance(dt);
     }
 
     private void handleClientTickPre() {

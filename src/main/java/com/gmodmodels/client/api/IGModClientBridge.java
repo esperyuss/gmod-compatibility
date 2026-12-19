@@ -23,6 +23,57 @@ public interface IGModClientBridge {
 
     void sendDeleteFigure(int entityId);
 
+    default void openFigureEditorScreen(int entityId) {
+    }
+
+    default void openNextbotConfigScreen(int entityId) {
+    }
+
+    default void openNextbotBrowserScreen() {
+    }
+
+    default String getSelectedNextbotId() {
+        return "";
+    }
+
+    default void setSelectedNextbotId(String id) {
+    }
+
+    default void sendConfigureFigure(
+            int entityId,
+            ModelAppearanceConfig config,
+            float yaw,
+            boolean applyYaw,
+            String emoteId,
+            boolean emoteLoop,
+            float emoteSpeed,
+            boolean restartEmote,
+            boolean physicsActive,
+            byte ragdollAction
+    ) {
+    }
+
+    default void sendDuplicateFigure(
+            int sourceEntityId,
+            ModelAppearanceConfig config,
+            float yaw,
+            String emoteId,
+            boolean emoteLoop,
+            float emoteSpeed,
+            boolean physicsActive,
+            boolean ragdolled
+    ) {
+    }
+
+    default void sendSyncAllFiguresEmote(
+            int sourceEntityId,
+            String emoteId,
+            boolean emoteLoop,
+            float emoteSpeed,
+            boolean restartEmote
+    ) {
+    }
+
     default void openWeaponConfigScreen(String modelId) {
     }
 

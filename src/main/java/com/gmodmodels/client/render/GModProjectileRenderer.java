@@ -15,6 +15,7 @@ import com.mojang.math.Axis;
 import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderType;
+import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.client.renderer.entity.EntityRenderer;
 import net.minecraft.client.renderer.entity.EntityRendererProvider;
 import net.minecraft.client.renderer.texture.OverlayTexture;
@@ -26,6 +27,8 @@ import org.joml.Vector3f;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.UUID;
+import java.util.WeakHashMap;
 
 /**
  * {@link EntityRenderer} for {@link GModProjectileEntity}, rendering either the addon-included
@@ -48,6 +51,7 @@ public final class GModProjectileRenderer extends EntityRenderer<GModProjectileE
     }
 
     private final SourceModelRenderer modelRenderer;
+    private final Map<UUID, ProjectileLaunchVisual.FirstPersonPath> firstPersonPaths = new WeakHashMap<>();
     private final Map<String, CachedBindPose> bindPoseCache = new LinkedHashMap<>(16, 0.75f, true) {
         @Override
         protected boolean removeEldestEntry(Map.Entry<String, CachedBindPose> eldest) {
@@ -59,6 +63,15 @@ public final class GModProjectileRenderer extends EntityRenderer<GModProjectileE
         super(context);
         this.modelRenderer = modelRenderer;
         this.shadowRadius = 0.0f;
+    }
+
+    @Override
+    public boolean shouldRender(GModProjectileEntity entity, Frustum frustum, double x, double y, double z) {
+        // A turning player's world barrel can be outside the camera while the hand is still visible.
+        return super.shouldRender(entity, frustum, x, y, z)
+                || (entity.tickCount <= 1 && entity.getAimDistance() > 0.0f
+                    && entity.getTrackingStart().distanceToSqr(x, y, z) <= 64.0
+                    && ClientWeaponMuzzle.isLocalFirstPerson(entity));
     }
 
     @Override
@@ -78,17 +91,19 @@ public final class GModProjectileRenderer extends EntityRenderer<GModProjectileE
         if (vel.lengthSqr() < 1.0e-6) {
             vel = Vec3.directionFromRotation(entity.getXRot(), entity.getYRot());
         }
-        Vec3 dir = vel.normalize();
+        ProjectileKind kind = entity.getProjectileKind();
+        var visual = projectileVisual(entity, kind, vel, partialTick);
+        Vec3 dir = visual.direction();
+        poseStack.pushPose();
+        poseStack.translate(visual.offset().x, visual.offset().y, visual.offset().z);
 
         double horiz = Math.hypot(dir.x, dir.z);
         float yawRad = (float) Math.atan2(dir.x, dir.z);
         float pitchRad = (float) -Math.atan2(dir.y, horiz);
 
-        poseStack.pushPose();
         poseStack.mulPose(Axis.YP.rotation(yawRad));
         poseStack.mulPose(Axis.XP.rotation(pitchRad));
 
-        ProjectileKind kind = entity.getProjectileKind();
         String modelId = entity.getProjectileModelId();
         boolean renderedMdl = false;
 
@@ -131,10 +146,38 @@ public final class GModProjectileRenderer extends EntityRenderer<GModProjectileE
         }
 
         if (!renderedMdl) {
-            renderProceduralProjectile(poseStack, bufferSource, packedLight, kind);
+            renderProceduralProjectile(poseStack, bufferSource, packedLight, kind, visual.travel());
         }
 
         poseStack.popPose();
+    }
+
+    private ProjectileLaunchVisual projectileVisual(
+            GModProjectileEntity entity, ProjectileKind kind, Vec3 velocity, float partialTick
+    ) {
+        boolean firstPerson = ClientWeaponMuzzle.isLocalFirstPerson(entity);
+        boolean launching = entity.tickCount <= 1;
+        if (firstPerson && kind.isBullet() && entity.getAimDistance() > 0.0f) {
+            var path = firstPersonPaths.get(entity.getUUID());
+            if (path == null && launching) {
+                path = ProjectileLaunchVisual.FirstPersonPath.create(
+                        entity.getTrackingStart(),
+                        ClientWeaponMuzzle.renderedOrigin(entity, partialTick, true), entity.getAimDistance());
+                if (path != null) {
+                    firstPersonPaths.put(entity.getUUID(), path);
+                }
+            }
+            if (path != null) {
+                return path.interpolate(new Vec3(entity.xOld, entity.yOld, entity.zOld),
+                        entity.position(), velocity, partialTick);
+            }
+        }
+        if (launching) {
+            return ProjectileLaunchVisual.sample(entity.getPosition(0.0f), entity.position(), velocity,
+                    ClientWeaponMuzzle.renderedOrigin(entity, partialTick, firstPerson),
+                    entity.tickCount == 0 ? 0.0f : partialTick);
+        }
+        return new ProjectileLaunchVisual(Vec3.ZERO, velocity.normalize(), Float.POSITIVE_INFINITY);
     }
 
     @Override
@@ -204,7 +247,8 @@ public final class GModProjectileRenderer extends EntityRenderer<GModProjectileE
             PoseStack poseStack,
             MultiBufferSource bufferSource,
             int packedLight,
-            ProjectileKind kind
+            ProjectileKind kind,
+            float travel
     ) {
         ResourceLocation whiteTex = modelRenderer.getTextureManager().getWhiteMcLocation();
         Matrix4f mat = poseStack.last().pose();
@@ -216,22 +260,28 @@ public final class GModProjectileRenderer extends EntityRenderer<GModProjectileE
 
         switch (kind) {
             case BULLET -> {
-                addBox(solid, mat, pose, normOut, -0.016f, -0.016f, -0.04f, 0.016f, 0.016f, 0.12f,
+                addBox(solid, mat, pose, normOut, -0.016f, -0.016f, Math.max(-travel, -0.04f), 0.016f, 0.016f, 0.12f,
                         215, 170, 65, 255, packedLight);
-                addBox(emissive, mat, pose, normOut, -0.009f, -0.009f, -0.68f, 0.009f, 0.009f, -0.03f,
-                        255, 210, 100, 175, LightTexture.FULL_BRIGHT);
+                if (travel > 0.03f) {
+                    addBox(emissive, mat, pose, normOut, -0.009f, -0.009f, Math.max(-travel, -0.68f), 0.009f, 0.009f, -0.03f,
+                            255, 210, 100, 175, LightTexture.FULL_BRIGHT);
+                }
             }
             case HEAVY_BULLET -> {
-                addBox(solid, mat, pose, normOut, -0.020f, -0.020f, -0.05f, 0.020f, 0.020f, 0.18f,
+                addBox(solid, mat, pose, normOut, -0.020f, -0.020f, Math.max(-travel, -0.05f), 0.020f, 0.020f, 0.18f,
                         230, 185, 75, 255, packedLight);
-                addBox(emissive, mat, pose, normOut, -0.012f, -0.012f, -1.15f, 0.012f, 0.012f, -0.04f,
-                        255, 225, 130, 195, LightTexture.FULL_BRIGHT);
+                if (travel > 0.04f) {
+                    addBox(emissive, mat, pose, normOut, -0.012f, -0.012f, Math.max(-travel, -1.15f), 0.012f, 0.012f, -0.04f,
+                            255, 225, 130, 195, LightTexture.FULL_BRIGHT);
+                }
             }
             case SHOTGUN_PELLET -> {
-                addBox(solid, mat, pose, normOut, -0.014f, -0.014f, -0.03f, 0.014f, 0.014f, 0.04f,
+                addBox(solid, mat, pose, normOut, -0.014f, -0.014f, Math.max(-travel, -0.03f), 0.014f, 0.014f, 0.04f,
                         195, 195, 205, 255, packedLight);
-                addBox(emissive, mat, pose, normOut, -0.007f, -0.007f, -0.30f, 0.007f, 0.007f, -0.02f,
-                        255, 185, 90, 165, LightTexture.FULL_BRIGHT);
+                if (travel > 0.02f) {
+                    addBox(emissive, mat, pose, normOut, -0.007f, -0.007f, Math.max(-travel, -0.30f), 0.007f, 0.007f, -0.02f,
+                            255, 185, 90, 165, LightTexture.FULL_BRIGHT);
+                }
             }
             case ROCKET -> {
                 addBox(solid, mat, pose, normOut, -0.055f, -0.055f, -0.26f, 0.055f, 0.055f, 0.22f,
